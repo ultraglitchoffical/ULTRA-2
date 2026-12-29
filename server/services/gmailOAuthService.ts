@@ -177,6 +177,53 @@ export function createGmailOAuthStart(params: {
   };
 }
 
+
+
+interface GmailOAuthLaunchTicket {
+  authorizationUrl: string;
+  nonce: string;
+  createdAtMs: number;
+}
+
+/**
+ * Creates a short-lived signed launch ticket. The browser opens the API's
+ * launch endpoint as a top-level popup so the HttpOnly nonce cookie is set
+ * in a first-party context before Google redirects back to the callback.
+ */
+export function createGmailOAuthLaunchTicket(params: {
+  adminUserId: string;
+  adminEmail: string;
+}): string {
+  const start = createGmailOAuthStart(params);
+  const payload = Buffer.from(JSON.stringify({
+    authorizationUrl: start.authorizationUrl,
+    nonce: start.nonce,
+    createdAtMs: Date.now()
+  } satisfies GmailOAuthLaunchTicket), 'utf8').toString('base64url');
+  const signature = crypto.createHmac('sha256', getOAuthStateSigningKey()).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+export function consumeGmailOAuthLaunchTicket(ticket: string): GmailOAuthLaunchTicket {
+  const [payload, signature, extra] = String(ticket || '').split('.');
+  if (!payload || !signature || extra) throw new Error('INVALID_OR_EXPIRED_OAUTH_LAUNCH');
+  const expected = crypto.createHmac('sha256', getOAuthStateSigningKey()).update(payload).digest('base64url');
+  if (!timingSafeEqualStr(expected, signature)) throw new Error('INVALID_OR_EXPIRED_OAUTH_LAUNCH');
+  let launch: GmailOAuthLaunchTicket;
+  try {
+    launch = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as GmailOAuthLaunchTicket;
+  } catch {
+    throw new Error('INVALID_OR_EXPIRED_OAUTH_LAUNCH');
+  }
+  if (!launch || typeof launch.authorizationUrl !== 'string' ||
+      !launch.authorizationUrl.startsWith('https://accounts.google.com/o/oauth2/v2/auth?') ||
+      typeof launch.nonce !== 'string' || typeof launch.createdAtMs !== 'number' ||
+      Date.now() - launch.createdAtMs > 60_000 || launch.createdAtMs > Date.now() + 10_000) {
+    throw new Error('INVALID_OR_EXPIRED_OAUTH_LAUNCH');
+  }
+  return launch;
+}
+
 /** Validates and consumes the single-use browser-bound OAuth CSRF state + cookie nonce. */
 export function consumeGmailOAuthState(
   state: string,
