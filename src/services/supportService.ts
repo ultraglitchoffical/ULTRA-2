@@ -4,12 +4,19 @@
 import { supabase } from '../lib/supabase';
 import { auth } from '../lib/firebase';
 import type {
+  FeroConversationDetailResult,
+  FeroEscalationPreviewResult,
+  FeroEscalationRecord,
+  FeroStatusInfo,
+  FeroSupportConversation,
+  FeroSupportMessage,
   PaginatedTicketsResult,
   SupportAdminMember,
   SupportAnalyticsSummary,
   SupportAutomationRule,
   SupportCategory,
   SupportCustomerNote,
+  SupportCustomerPreferences,
   SupportCustomerProfile,
   SupportEmailAccountPublic,
   SupportEmailSyncLog,
@@ -170,6 +177,7 @@ export const supportApi = {
     source?: SupportTicketSource;
     contentRef?: string;
     pageUrl?: string;
+    emailOptIn?: boolean;
     attachments?: OutgoingAttachment[];
   }) {
     return requestJson<{
@@ -212,6 +220,107 @@ export const supportApi = {
       method: 'POST',
       body: JSON.stringify({ score, comment })
     });
+  },
+
+  // Customer email notification preferences (strictly optional opt-in)
+  getMyPreferences() {
+    return requestJson<SupportCustomerPreferences>('/api/support/my/preferences');
+  },
+
+  updateMyPreferences(prefs: {
+    emailOptIn: boolean;
+    notifyTicketCreated?: boolean;
+    notifyHumanReply?: boolean;
+    notifyStatusChange?: boolean;
+  }) {
+    return requestJson<SupportCustomerPreferences>('/api/support/my/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(prefs)
+    });
+  },
+
+  // FERO AI Support Channel
+  getFeroStatus() {
+    return requestJson<FeroStatusInfo>('/api/support/fero/status');
+  },
+
+  listFeroConversations(guestToken?: string) {
+    return requestJson<FeroSupportConversation[]>(
+      '/api/support/fero/conversations',
+      {},
+      guestToken ? { 'X-Fero-Guest-Token': guestToken } : undefined
+    );
+  },
+
+  createFeroConversation(title?: string, guestToken?: string) {
+    return requestJson<{ conversation: FeroSupportConversation; guestToken?: string }>(
+      '/api/support/fero/conversations',
+      { method: 'POST', body: JSON.stringify({ title }) },
+      guestToken ? { 'X-Fero-Guest-Token': guestToken } : undefined
+    );
+  },
+
+  getFeroConversationDetail(conversationId: string, guestToken?: string) {
+    return requestJson<FeroConversationDetailResult>(
+      `/api/support/fero/conversations/${encodeURIComponent(conversationId)}`,
+      {},
+      guestToken ? { 'X-Fero-Guest-Token': guestToken } : undefined
+    );
+  },
+
+  sendFeroMessage(conversationId: string, message: string, guestToken?: string) {
+    return requestJson<{
+      conversation: FeroSupportConversation;
+      customerMessage: FeroSupportMessage;
+      aiMessage: FeroSupportMessage;
+    }>(
+      `/api/support/fero/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { method: 'POST', body: JSON.stringify({ message }) },
+      guestToken ? { 'X-Fero-Guest-Token': guestToken } : undefined
+    );
+  },
+
+  endFeroConversation(conversationId: string, outcome?: string, guestToken?: string) {
+    return requestJson<FeroSupportConversation>(
+      `/api/support/fero/conversations/${encodeURIComponent(conversationId)}/end`,
+      { method: 'POST', body: JSON.stringify({ outcome }) },
+      guestToken ? { 'X-Fero-Guest-Token': guestToken } : undefined
+    );
+  },
+
+  previewFeroEscalation(conversationId: string, payload?: { reason?: string; email?: string }, guestToken?: string) {
+    return requestJson<FeroEscalationPreviewResult>(
+      `/api/support/fero/conversations/${encodeURIComponent(conversationId)}/escalate/preview`,
+      { method: 'POST', body: JSON.stringify(payload || {}) },
+      guestToken ? { 'X-Fero-Guest-Token': guestToken } : undefined
+    );
+  },
+
+  escalateFeroConversation(
+    conversationId: string,
+    payload: {
+      consentConfirmed: boolean;
+      reason?: string;
+      email?: string;
+      name?: string;
+      emailOptIn?: boolean;
+      continueExistingTicketId?: string | null;
+      subject?: string;
+      categorySlug?: string;
+    },
+    guestToken?: string
+  ) {
+    return requestJson<{
+      ticket: SupportTicket;
+      escalation: FeroEscalationRecord;
+      conversation: FeroSupportConversation;
+      guestAccessToken?: string;
+      continuedExisting: boolean;
+    }>(
+      `/api/support/fero/conversations/${encodeURIComponent(conversationId)}/escalate`,
+      { method: 'POST', body: JSON.stringify(payload) },
+      guestToken ? { 'X-Fero-Guest-Token': guestToken } : undefined
+    );
   },
 
   // Guest portal (verified expiring token)
@@ -296,6 +405,24 @@ export const supportApi = {
       method: 'PATCH',
       body: JSON.stringify(patch)
     });
+  },
+
+  closeAdminTicket(id: string, reason?: string) {
+    return requestJson<SupportTicket>(`/api/support/tickets/${encodeURIComponent(id)}/close`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
+  },
+
+  reopenAdminTicket(id: string, reason?: string) {
+    return requestJson<SupportTicket>(`/api/support/tickets/${encodeURIComponent(id)}/reopen`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
+  },
+
+  getAdminTicketEscalation(id: string) {
+    return requestJson<FeroEscalationRecord | null>(`/api/support/tickets/${encodeURIComponent(id)}/escalation`);
   },
 
   bulkUpdateTickets(ticketIds: string[], patch: Record<string, unknown>) {

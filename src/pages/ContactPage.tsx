@@ -7,17 +7,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
+  Bot,
   Check,
   Copy,
   FileText,
+  Headphones,
   LifeBuoy,
+  Mail,
   Paperclip,
   Scale,
   Search,
   Send,
+  Sparkles,
   Star,
   ThumbsDown,
   ThumbsUp,
+  User,
   X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -31,14 +36,19 @@ import {
 import {
   DEFAULT_SUPPORT_CATEGORIES,
   SUPPORT_INBOX_EMAIL,
+  SUPPORT_SOURCE_LABELS,
+  getCanonicalStatusGroup,
+  type FeroSupportConversation,
   type SupportCategory,
+  type SupportCustomerPreferences,
   type SupportKbArticle,
   type SupportTicket,
   type SupportTicketDetailResult
 } from '../types/support';
-import { formatBytes, formatDateTime, statusLabel } from '../components/admin/support/SupportCharts';
+import { formatBytes, formatDateTime, formatRelativeTime } from '../components/admin/support/SupportCharts';
+import { FeroSupportChat } from '../components/support/FeroSupportChat';
 
-type PortalTab = 'help' | 'submit' | 'requests' | 'dmca';
+type PortalTab = 'choose' | 'fero' | 'help' | 'submit' | 'requests' | 'dmca';
 
 export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = () => {
   usePageSEO({
@@ -56,8 +66,9 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ()
   const { user } = useAuth();
   const { showToast } = useToast();
 
-  const [tab, setTab] = useState<PortalTab>('help');
+  const [tab, setTab] = useState<PortalTab>('choose');
   const [categories, setCategories] = useState<SupportCategory[]>([]);
+  const [activeFeroConvId, setActiveFeroConvId] = useState<string | null>(null);
 
   // Help Centre state
   const [kbArticles, setKbArticles] = useState<SupportKbArticle[]>([]);
@@ -74,17 +85,22 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ()
   const [reqSubject, setReqSubject] = useState('');
   const [reqMessage, setReqMessage] = useState('');
   const [reqContentRef, setReqContentRef] = useState('');
+  const [reqEmailOptIn, setReqEmailOptIn] = useState(false);
   const [reqAttachments, setReqAttachments] = useState<OutgoingAttachment[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submittedResult, setSubmittedResult] = useState<{
     ticketNumber: string;
     guestLink?: string;
     guestToken?: string;
+    emailOptIn?: boolean;
   } | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
-  // My Requests & Guest Lookup state
+  // My Requests & Unified History state
   const [myTickets, setMyTickets] = useState<SupportTicket[]>([]);
+  const [myFeroChats, setMyFeroChats] = useState<FeroSupportConversation[]>([]);
+  const [myPrefs, setMyPrefs] = useState<SupportCustomerPreferences | null>(null);
+  const [savingPrefs, setSavingPrefs] = useState(false);
   const [myLoading, setMyLoading] = useState(false);
   const [activeDetail, setActiveDetail] = useState<SupportTicketDetailResult | null>(null);
   const [replyBody, setReplyBody] = useState('');
@@ -171,10 +187,19 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ()
     if (!user) return;
     setMyLoading(true);
     try {
-      const res = await supportApi.listMyTickets();
+      const [res, feroList, prefs] = await Promise.all([
+        supportApi.listMyTickets(),
+        supportApi.listFeroConversations().catch(() => []),
+        supportApi.getMyPreferences().catch(() => null)
+      ]);
       setMyTickets(res.items);
+      setMyFeroChats(feroList);
+      if (prefs) {
+        setMyPrefs(prefs);
+        setReqEmailOptIn(prefs.emailOptIn);
+      }
     } catch (err: any) {
-      showToast(err?.message || 'Unable to load your support requests.', 'error');
+      showToast(err?.message || 'Unable to load your support history.', 'error');
     } finally {
       setMyLoading(false);
     }
@@ -183,6 +208,43 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ()
   useEffect(() => {
     if (tab === 'requests' && user) loadMyTickets();
   }, [tab, user]);
+
+  useEffect(() => {
+    if (user && tab === 'submit' && !myPrefs) {
+      supportApi
+        .getMyPreferences()
+        .then((p) => {
+          setMyPrefs(p);
+          setReqEmailOptIn(p.emailOptIn);
+        })
+        .catch(() => {});
+    }
+  }, [user, tab]);
+
+  const handleToggleEmailPref = async (nextOptIn: boolean) => {
+    if (!user) return;
+    setSavingPrefs(true);
+    try {
+      const saved = await supportApi.updateMyPreferences({
+        emailOptIn: nextOptIn,
+        notifyTicketCreated: myPrefs?.notifyTicketCreated !== false,
+        notifyHumanReply: myPrefs?.notifyHumanReply !== false,
+        notifyStatusChange: myPrefs?.notifyStatusChange !== false
+      });
+      setMyPrefs(saved);
+      setReqEmailOptIn(saved.emailOptIn);
+      showToast(
+        saved.emailOptIn
+          ? 'Email support updates enabled.'
+          : 'Email updates turned off. Updates will stay in-app only.',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Could not update email preferences.', 'error');
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
 
   const copyText = (text: string, key: string) => {
     navigator.clipboard.writeText(text);
@@ -215,6 +277,7 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ()
         source: 'support_centre',
         contentRef: reqContentRef.trim() || undefined,
         pageUrl: window.location.href,
+        emailOptIn: reqEmailOptIn,
         attachments: reqAttachments
       });
       const guestLink = res.guestAccessToken
@@ -223,7 +286,8 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ()
       setSubmittedResult({
         ticketNumber: res.ticket.ticketNumber,
         guestLink,
-        guestToken: res.guestAccessToken
+        guestToken: res.guestAccessToken,
+        emailOptIn: reqEmailOptIn
       });
       setReqSubject('');
       setReqMessage('');
@@ -367,9 +431,11 @@ Date: ${new Date().toISOString().slice(0, 10)}`;
           <nav aria-label="Support Centre sections" className="flex flex-wrap gap-1 pt-2">
             {(
               [
-                { id: 'help', label: 'Help Centre', icon: BookOpen },
-                { id: 'submit', label: 'Submit a Request', icon: LifeBuoy },
-                { id: 'requests', label: 'My Support Requests', icon: FileText },
+                { id: 'choose', label: 'Get Help', icon: Sparkles },
+                { id: 'fero', label: 'FERO AI Chat', icon: Bot },
+                { id: 'submit', label: 'Human Support', icon: Headphones },
+                { id: 'requests', label: 'Support History', icon: FileText },
+                { id: 'help', label: 'Help Articles', icon: BookOpen },
                 { id: 'dmca', label: 'Copyright & DMCA', icon: Scale }
               ] as const
             ).map((item) => {
@@ -390,6 +456,105 @@ Date: ${new Date().toISOString().slice(0, 10)}`;
             })}
           </nav>
         </header>
+
+        {/* TAB 0: TWO-CHANNEL SELECTION SCREEN */}
+        {tab === 'choose' && (
+          <section className="space-y-8 py-4">
+            <div className="space-y-2 max-w-2xl">
+              <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                How would you like to get help?
+              </h2>
+              <p className="text-sm text-slate-400">
+                Choose instant troubleshooting with FERO AI or open a ticket directly with a human representative.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {/* Option 1: FERO AI SUPPORT */}
+              <div className="p-6 sm:p-7 rounded-2xl border border-sky-500/30 bg-gradient-to-b from-sky-950/20 to-[#0F131A] flex flex-col justify-between gap-6">
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-400/25 flex items-center justify-center">
+                      <Sparkles className="w-5 h-5 text-sky-300" />
+                    </div>
+                    <span className="text-[10px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded border border-sky-400/30 bg-sky-500/15 text-sky-200">
+                      Recommended
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    <h3 className="text-lg font-semibold tracking-tight text-white">FERO AI SUPPORT</h3>
+                    <p className="text-sm text-slate-300 leading-relaxed">
+                      Get help immediately with FERO, your ULTRA+ AI support assistant. Instant troubleshooting for accounts, streaming, Watch Party, and profiles — escalate to a human anytime with one click.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('fero')}
+                  className="w-full py-3 px-4 rounded-xl bg-white text-slate-950 text-sm font-semibold hover:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Bot className="w-4 h-4" />
+                  <span>Start chatting with FERO</span>
+                </button>
+              </div>
+
+              {/* Option 2: HUMAN SUPPORT */}
+              <div className="p-6 sm:p-7 rounded-2xl border border-white/[0.1] bg-[#0F131A] flex flex-col justify-between gap-6">
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="w-11 h-11 rounded-xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center">
+                      <Headphones className="w-5 h-5 text-slate-200" />
+                    </div>
+                    <span className="text-[11px] text-slate-400">Direct Ticket</span>
+                  </div>
+                  <div className="space-y-2">
+                    <h3 className="text-lg font-semibold tracking-tight text-white">HUMAN SUPPORT</h3>
+                    <p className="text-sm text-slate-300 leading-relaxed">
+                      Submit a request directly to the ULTRA+ support team. Ideal for account-specific reviews, attachments, voluntary contribution questions, or complex bugs. Responses may take longer than FERO.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => { setSubmittedResult(null); setTab('submit'); }}
+                  className="w-full py-3 px-4 rounded-xl border border-white/[0.18] bg-white/[0.04] hover:bg-white/[0.08] text-white text-sm font-semibold transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <LifeBuoy className="w-4 h-4" />
+                  <span>Contact Human Support</span>
+                </button>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-400 border-t border-white/[0.06] pt-4 leading-relaxed">
+              FERO AI Support can usually answer troubleshooting and feature questions right away, while human representatives handle requests in queue order. You are always free to contact Human Support directly — talking to FERO first is never required.
+            </p>
+          </section>
+        )}
+
+        {/* TAB: FERO AI SUPPORT CHAT */}
+        {tab === 'fero' && (
+          <FeroSupportChat
+            initialConversationId={activeFeroConvId}
+            onBackToSelection={() => setTab('choose')}
+            onSwitchToHuman={() => { setSubmittedResult(null); setTab('submit'); }}
+            onOpenTicket={async (ticketNumber, tok) => {
+              setTab('requests');
+              try {
+                if (user) {
+                  setActiveDetail(await supportApi.getMyTicketDetail(ticketNumber));
+                } else if (tok) {
+                  setGuestTicketNumber(ticketNumber);
+                  setGuestToken(tok);
+                  setActiveDetail(await supportApi.getGuestTicket(ticketNumber, tok));
+                }
+              } catch {
+                // User can still browse My Support Requests
+              }
+            }}
+          />
+        )}
 
         {/* TAB 1: HELP CENTRE */}
         {tab === 'help' && (
@@ -651,6 +816,21 @@ Date: ${new Date().toISOString().slice(0, 10)}`;
                   )}
                 </div>
 
+                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-white/[0.08] bg-[#090C12] text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reqEmailOptIn}
+                    onChange={(e) => setReqEmailOptIn(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="font-medium text-white block">Receive support updates by email.</span>
+                    <span className="text-[11px] text-slate-400 block">
+                      Optional. If unchecked, all ticket updates and replies remain in-app under Support History.
+                    </span>
+                  </span>
+                </label>
+
                 <button
                   type="submit"
                   disabled={submitting}
@@ -680,20 +860,44 @@ Date: ${new Date().toISOString().slice(0, 10)}`;
                   <div>
                     <p className="text-xs font-mono text-slate-400">{activeDetail.ticket.ticketNumber}</p>
                     <h2 className="text-lg font-semibold text-white">{activeDetail.ticket.subject}</h2>
+                    {activeDetail.ticket.source === 'fero_ai_escalation' && (
+                      <p className="text-[11px] text-sky-300 mt-1">Source: {SUPPORT_SOURCE_LABELS.fero_ai_escalation}</p>
+                    )}
                   </div>
-                  <span className="text-xs font-medium text-slate-200">{statusLabel(activeDetail.ticket.status)}</span>
+                  <span className="text-xs font-medium text-slate-200">
+                    {getCanonicalStatusGroup(activeDetail.ticket.status)}
+                  </span>
                 </div>
 
                 <div className="space-y-3">
-                  {activeDetail.messages.map((m) => (
-                    <div key={m.id} className="p-3.5 rounded-lg border border-white/[0.06] bg-[#090C12] text-xs space-y-1.5">
-                      <div className="flex justify-between text-[11px] text-slate-400">
-                        <span className="font-medium text-white">{m.senderName}</span>
-                        <span className="font-mono">{formatDateTime(m.createdAt)}</span>
+                  {activeDetail.messages.map((m) => {
+                    const isAi = m.senderType === 'fero_ai';
+                    const isAdmin = m.senderType === 'admin';
+                    return (
+                      <div
+                        key={m.id}
+                        className={`p-3.5 rounded-lg border text-xs space-y-1.5 ${
+                          isAi
+                            ? 'border-sky-500/25 bg-sky-950/15'
+                            : isAdmin
+                              ? 'border-emerald-500/25 bg-emerald-950/10'
+                              : 'border-white/[0.06] bg-[#090C12]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap justify-between gap-2 text-[11px] text-slate-400">
+                          <span className="font-medium text-white flex items-center gap-1.5">
+                            {isAi ? <Bot className="w-3.5 h-3.5 text-sky-300" /> : isAdmin ? <Headphones className="w-3.5 h-3.5 text-emerald-300" /> : <User className="w-3.5 h-3.5 text-slate-400" />}
+                            <span>{m.senderName}</span>
+                            <span className={isAi ? 'text-sky-300 text-[10px]' : isAdmin ? 'text-emerald-300 text-[10px]' : 'text-slate-500 text-[10px]'}>
+                              {isAi ? '· AI Summary' : isAdmin ? '· Human Support Agent' : '· You'}
+                            </span>
+                          </span>
+                          <span className="font-mono">{formatDateTime(m.createdAt)}</span>
+                        </div>
+                        <p className="text-slate-200 whitespace-pre-wrap">{m.bodyText}</p>
                       </div>
-                      <p className="text-slate-200 whitespace-pre-wrap">{m.bodyText}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {activeDetail.attachments.length > 0 && (
                     <div className="flex flex-wrap gap-2">
                       {activeDetail.attachments.map((att) => (
@@ -779,27 +983,99 @@ Date: ${new Date().toISOString().slice(0, 10)}`;
             ) : (
               <>
                 {user ? (
-                  <div className="rounded-xl border border-white/[0.08] bg-[#0F131A] divide-y divide-white/[0.05]">
-                    {myLoading ? (
-                      <p className="p-6 text-xs text-slate-500 text-center">Loading your requests...</p>
-                    ) : myTickets.length === 0 ? (
-                      <p className="p-8 text-xs text-slate-500 text-center">You have not submitted any support requests yet.</p>
-                    ) : (
-                      myTickets.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={async () => setActiveDetail(await supportApi.getMyTicketDetail(t.id))}
-                          className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-mono text-slate-500">{t.ticketNumber}</p>
-                            <p className="text-sm font-medium text-white truncate">{t.subject}</p>
-                          </div>
-                          <span className="text-xs text-slate-400 shrink-0">{statusLabel(t.status)}</span>
-                        </button>
-                      ))
-                    )}
+                  <div className="space-y-6">
+                    {/* Optional Email Notification Preference */}
+                    <div className="p-4 rounded-xl border border-white/[0.08] bg-[#0F131A] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <Mail className="w-4 h-4 text-slate-300 mt-0.5 shrink-0" />
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-semibold text-white">Support Email Preferences</p>
+                          <p className="text-[11px] text-slate-400">
+                            In-app updates are always delivered here. Toggle optional email alerts anytime.
+                          </p>
+                        </div>
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={savingPrefs}
+                          checked={Boolean(myPrefs?.emailOptIn)}
+                          onChange={(e) => handleToggleEmailPref(e.target.checked)}
+                        />
+                        <span>Receive support updates by email.</span>
+                      </label>
+                    </div>
+
+                    {/* Human Support Tickets */}
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <Headphones className="w-3.5 h-3.5" /> Human Support Tickets ({myTickets.length})
+                      </h3>
+                      <div className="rounded-xl border border-white/[0.08] bg-[#0F131A] divide-y divide-white/[0.05]">
+                        {myLoading ? (
+                          <p className="p-6 text-xs text-slate-500 text-center">Loading your requests...</p>
+                        ) : myTickets.length === 0 ? (
+                          <p className="p-6 text-xs text-slate-500 text-center">You have not submitted any human support tickets yet.</p>
+                        ) : (
+                          myTickets.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={async () => setActiveDetail(await supportApi.getMyTicketDetail(t.id))}
+                              className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] cursor-pointer"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[11px] font-mono text-slate-500">{t.ticketNumber}</span>
+                                  {t.source === 'fero_ai_escalation' && (
+                                    <span className="text-[10px] text-sky-300 border border-sky-500/25 bg-sky-950/30 px-1.5 py-0.5 rounded">
+                                      FERO AI Escalation
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-sm font-medium text-white truncate">{t.subject}</p>
+                              </div>
+                              <div className="text-right shrink-0 space-y-0.5">
+                                <span className="text-xs text-slate-200 block">{getCanonicalStatusGroup(t.status)}</span>
+                                <span className="text-[10px] text-slate-500 font-mono block">{formatRelativeTime(t.updatedAt)}</span>
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* FERO AI Support Conversations */}
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <Bot className="w-3.5 h-3.5 text-sky-300" /> FERO AI Conversations ({myFeroChats.length})
+                      </h3>
+                      <div className="rounded-xl border border-white/[0.08] bg-[#0F131A] divide-y divide-white/[0.05]">
+                        {myFeroChats.length === 0 ? (
+                          <p className="p-6 text-xs text-slate-500 text-center">No FERO AI support chats yet.</p>
+                        ) : (
+                          myFeroChats.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => { setActiveFeroConvId(c.id); setTab('fero'); }}
+                              className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] cursor-pointer"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="text-sm font-medium text-white truncate">{c.title}</p>
+                                <p className="text-[11px] text-slate-500 truncate">{c.outcome || c.lastMessagePreview || 'FERO AI conversation'}</p>
+                              </div>
+                              <div className="text-right shrink-0 space-y-0.5">
+                                <span className={`text-xs block ${c.status === 'escalated' ? 'text-sky-300' : c.status === 'ended' ? 'text-slate-400' : 'text-emerald-300'}`}>
+                                  {c.status === 'escalated' ? 'Escalated' : c.status === 'ended' ? 'Ended' : 'Active'}
+                                </span>
+                                <span className="text-[10px] text-slate-500 font-mono block">{formatRelativeTime(c.lastMessageAt)}</span>
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <form onSubmit={handleGuestLookup} className="p-6 rounded-xl border border-white/[0.08] bg-[#0F131A] space-y-3 max-w-lg">

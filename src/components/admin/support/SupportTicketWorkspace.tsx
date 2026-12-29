@@ -4,15 +4,21 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bot,
+  CheckCircle2,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  Headphones,
   Link2,
   Lock,
   Mail,
   Merge,
   Paperclip,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Square,
@@ -27,7 +33,9 @@ import {
 } from '../../../services/supportService';
 import {
   SUPPORT_PRIORITIES,
+  SUPPORT_SOURCE_LABELS,
   SUPPORT_STATUSES,
+  getCanonicalStatusGroup,
   type SupportAdminMember,
   type SupportCategory,
   type SupportSavedReply,
@@ -76,11 +84,13 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
   const [statusFilter, setStatusFilter] = useState(initialStatus || (view === 'inbox' ? 'active' : 'all'));
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('all');
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeId, setActiveId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SupportTicketDetailResult | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [showEscalationTranscript, setShowEscalationTranscript] = useState(false);
 
   // Composer state
   const [composerMode, setComposerMode] = useState<'public' | 'internal'>('public');
@@ -100,6 +110,9 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkTargetId, setLinkTargetId] = useState('');
   const [linkType, setLinkType] = useState<SupportTicketLinkType>('related');
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closeReason, setCloseReason] = useState('');
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
 
   useEffect(() => {
     setStatusFilter(initialStatus || (view === 'inbox' ? 'active' : 'all'));
@@ -115,6 +128,7 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
         status: statusFilter,
         priority: priorityFilter,
         category: categoryFilter,
+        source: sourceFilter,
         search: search.trim() || undefined,
         page,
         pageSize: 25
@@ -136,7 +150,7 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
 
   useEffect(() => {
     loadList(true);
-  }, [view, statusFilter, priorityFilter, categoryFilter, page]);
+  }, [view, statusFilter, priorityFilter, categoryFilter, sourceFilter, page]);
 
   const loadDetail = async (id: string) => {
     setDetailLoading(true);
@@ -168,6 +182,7 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
       if (e.key === 'Escape') {
         setMergeOpen(false);
         setLinkOpen(false);
+        setCloseConfirmOpen(false);
         return;
       }
       if ((e.key === 'j' || e.key === 'k') && tickets.length > 0) {
@@ -316,6 +331,38 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
     }
   };
 
+  const handleCloseTicketConfirmed = async () => {
+    if (!detail) return;
+    setLifecycleBusy(true);
+    try {
+      await supportApi.closeAdminTicket(detail.ticket.id, closeReason.trim() || undefined);
+      setCloseConfirmOpen(false);
+      setCloseReason('');
+      onNotify(`Ticket ${detail.ticket.ticketNumber} closed.`, 'success');
+      await loadDetail(detail.ticket.id);
+      await loadList(true);
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to close ticket.', 'error');
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const handleReopenTicket = async () => {
+    if (!detail) return;
+    setLifecycleBusy(true);
+    try {
+      await supportApi.reopenAdminTicket(detail.ticket.id);
+      onNotify(`Ticket ${detail.ticket.ticketNumber} reopened.`, 'success');
+      await loadDetail(detail.ticket.id);
+      await loadList(true);
+    } catch (err: any) {
+      onNotify(err?.message || 'Failed to reopen ticket.', 'error');
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
   const titleByView: Record<Props['view'], string> = {
     inbox: 'Unified Inbox',
     my: 'My Tickets',
@@ -352,10 +399,30 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
             aria-label="Filter by status"
           >
             <option value="all">All statuses</option>
-            <option value="active">Active only</option>
-            {SUPPORT_STATUSES.map((s) => (
-              <option key={s} value={s}>{statusLabel(s)}</option>
-            ))}
+            <optgroup label="Standard groups">
+              <option value="open_group">Open (new, open, active, escalated)</option>
+              <option value="pending_group">Pending (waiting customer/internal)</option>
+              <option value="resolved">Resolved</option>
+              <option value="closed">Closed</option>
+              <option value="active">All active (non-closed)</option>
+            </optgroup>
+            <optgroup label="Detailed workflow status">
+              {SUPPORT_STATUSES.map((s) => (
+                <option key={s} value={s}>{statusLabel(s)}</option>
+              ))}
+            </optgroup>
+          </select>
+          <select
+            value={sourceFilter}
+            onChange={(e) => { setSourceFilter(e.target.value); setPage(1); }}
+            className="px-2.5 py-1.5 rounded-lg bg-[#0F131A] border border-white/[0.08] text-xs text-slate-200 focus:outline-none"
+            aria-label="Filter by source"
+          >
+            <option value="all">All channels</option>
+            <option value="fero_escalations">FERO escalations</option>
+            <option value="human_created">Human-created</option>
+            <option value="email">Email</option>
+            <option value="dmca_form">DMCA notices</option>
           </select>
           <select
             value={priorityFilter}
@@ -364,6 +431,7 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
             aria-label="Filter by priority"
           >
             <option value="all">All priorities</option>
+            <option value="high_group">High / Urgent / Critical</option>
             {SUPPORT_PRIORITIES.map((p) => (
               <option key={p} value={p}>{priorityLabel(p)}</option>
             ))}
@@ -450,9 +518,10 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
                         {t.requesterName} · {t.requesterEmail}
                       </p>
                       <p className="text-[11px] truncate">
-                        <span className={getStatusDotColor(t.status)}>{statusLabel(t.status)}</span>
+                        <span className={getStatusDotColor(t.status)}>{getCanonicalStatusGroup(t.status)}</span>
                         <span className="text-slate-600"> · </span>
                         <span className={getPriorityTextColor(t.priority)}>{priorityLabel(t.priority)}</span>
+                        {t.source === 'fero_ai_escalation' && <span className="text-sky-300"> · FERO Escalation</span>}
                         {t.source === 'email' && <span className="text-slate-500"> · Email</span>}
                       </p>
                     </button>
@@ -513,11 +582,30 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
                       >
                         {detail.ticket.requesterEmail}
                       </button>
-                      {detail.ticket.gmailThreadId ? ' · Gmail threaded' : ` · ${detail.ticket.source.replace(/_/g, ' ')}`}
+                      {detail.ticket.gmailThreadId ? ' · Gmail threaded' : ` · ${SUPPORT_SOURCE_LABELS[detail.ticket.source] || detail.ticket.source.replace(/_/g, ' ')}`}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {detail.ticket.status === 'closed' || detail.ticket.status === 'resolved' ? (
+                      <button
+                        type="button"
+                        disabled={lifecycleBusy}
+                        onClick={handleReopenTicket}
+                        className="px-2.5 py-1.5 rounded-md border border-emerald-500/30 bg-emerald-950/25 text-emerald-200 hover:text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Reopen
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={lifecycleBusy}
+                        onClick={() => setCloseConfirmOpen(true)}
+                        className="px-2.5 py-1.5 rounded-md border border-white/[0.12] text-slate-200 hover:bg-white/[0.06] text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <CheckCircle2 className="w-3 h-3" /> Close
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setLinkOpen(true)}
@@ -537,11 +625,57 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
                   </div>
                 </header>
 
+                {/* FERO Escalation Structured Context Panel */}
+                {(detail.ticket.source === 'fero_ai_escalation' || detail.escalation) && (
+                  <div className="mx-4 mt-3 p-3.5 rounded-xl border border-sky-500/30 bg-sky-950/20 text-xs space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-sky-200 flex items-center gap-1.5">
+                        <Bot className="w-3.5 h-3.5" />
+                        Source: FERO AI Escalation
+                      </span>
+                      {detail.escalation?.consentGivenAt && (
+                        <span className="text-[10px] font-mono text-sky-300/80">
+                          Escalated {formatDateTime(detail.escalation.consentGivenAt)}
+                        </span>
+                      )}
+                    </div>
+                    {detail.escalation ? (
+                      <div className="space-y-1.5 text-[11px] text-slate-200">
+                        <p><strong className="text-white">Original request:</strong> {detail.escalation.customerProblem}</p>
+                        <p><strong className="text-white">AI summary:</strong> {detail.escalation.aiUnderstanding}</p>
+                        <p><strong className="text-white">Escalation reason:</strong> {detail.escalation.escalationReason}</p>
+                        <p><strong className="text-white">Steps attempted:</strong> {detail.escalation.stepsAttempted.join('; ')}</p>
+                        {detail.escalation.errorDetails && (
+                          <p><strong className="text-white">Errors / details:</strong> {detail.escalation.errorDetails}</p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowEscalationTranscript((v) => !v)}
+                          className="text-sky-300 hover:text-white inline-flex items-center gap-1 cursor-pointer pt-1"
+                        >
+                          {showEscalationTranscript ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          <span>{showEscalationTranscript ? 'Hide FERO transcript' : 'View FERO transcript'}</span>
+                        </button>
+                        {showEscalationTranscript && (
+                          <pre className="mt-1 p-2.5 rounded-lg bg-[#090C12] border border-white/[0.08] text-[10px] font-mono text-slate-300 whitespace-pre-wrap max-h-48 overflow-y-auto">
+                            {detail.escalation.conversationContext}
+                          </pre>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-300 whitespace-pre-wrap">
+                        {detail.ticket.escalationSummary || 'Escalated from FERO AI Support.'}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* Messages */}
                 <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 max-h-[380px]">
                   {detail.messages.map((msg) => {
                     const isInternal = msg.visibility === 'internal';
                     const isAdmin = msg.senderType === 'admin';
+                    const isAi = msg.senderType === 'fero_ai';
                     const msgAtts = detail.attachments.filter((a) => a.messageId === msg.id);
                     return (
                       <div
@@ -549,17 +683,29 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
                         className={`rounded-lg p-3.5 border text-xs space-y-2 ${
                           isInternal
                             ? 'bg-amber-950/20 border-amber-500/25'
-                            : isAdmin
-                              ? 'bg-[#141A24] border-white/[0.08]'
-                              : 'bg-[#0B0F15] border-white/[0.06]'
+                            : isAi
+                              ? 'bg-sky-950/20 border-sky-500/25'
+                              : isAdmin
+                                ? 'bg-[#141A24] border-emerald-500/20'
+                                : 'bg-[#0B0F15] border-white/[0.06]'
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <div className="flex items-center gap-2 font-medium">
                             {isInternal && <Lock className="w-3 h-3 text-amber-400" />}
-                            <span className={isInternal ? 'text-amber-300' : 'text-white'}>{msg.senderName}</span>
+                            {isAi && <Bot className="w-3 h-3 text-sky-300" />}
+                            {isAdmin && !isInternal && <Headphones className="w-3 h-3 text-emerald-300" />}
+                            <span className={isInternal ? 'text-amber-300' : isAi ? 'text-sky-200' : 'text-white'}>{msg.senderName}</span>
                             <span className="text-slate-500 font-normal">
-                              {isInternal ? 'Internal Note (private)' : msg.channel === 'email' ? `Email (${msg.deliveryStatus})` : msg.senderType}
+                              {isInternal
+                                ? 'Internal Note (private)'
+                                : isAi
+                                  ? 'FERO AI Context'
+                                  : isAdmin
+                                    ? msg.channel === 'email'
+                                      ? `Human Agent · Email (${msg.deliveryStatus})`
+                                      : 'Human Support Agent'
+                                    : msg.senderType}
                             </span>
                           </div>
                           <span className="text-slate-500 font-mono">{formatDateTime(msg.createdAt)}</span>
@@ -623,7 +769,12 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
                           className="rounded"
                         />
                         <Mail className="w-3 h-3 text-slate-400" />
-                        <span>Send via Gmail</span>
+                        <span>
+                          Send via Gmail{' '}
+                          <span className={detail.ticket.emailOptIn || detail.ticket.source === 'email' ? 'text-emerald-400' : 'text-slate-500'}>
+                            ({detail.ticket.emailOptIn || detail.ticket.source === 'email' ? 'opted in' : 'in-app preferred'})
+                          </span>
+                        </span>
                       </label>
                     )}
                   </div>
@@ -928,6 +1079,35 @@ export const SupportTicketWorkspace: React.FC<Props> = ({
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setLinkOpen(false)} className="px-3 py-1.5 rounded-lg border border-white/10 text-xs text-slate-300 cursor-pointer">Cancel</button>
               <button type="button" onClick={handleLink} className="px-3.5 py-1.5 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer">Link Ticket</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Close Ticket Confirmation Modal */}
+      {closeConfirmOpen && detail && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl border border-white/[0.1] bg-[#0F131A] p-5 space-y-4">
+            <h3 className="text-sm font-semibold text-white">Close ticket {detail.ticket.ticketNumber}?</h3>
+            <p className="text-xs text-slate-400">
+              All messages and history will be preserved. Both you and the customer can reopen this ticket later if needed.
+            </p>
+            <input
+              type="text"
+              value={closeReason}
+              onChange={(e) => setCloseReason(e.target.value)}
+              placeholder="Optional closing note..."
+              className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setCloseConfirmOpen(false)} className="px-3 py-1.5 rounded-lg border border-white/10 text-xs text-slate-300 cursor-pointer">Cancel</button>
+              <button
+                type="button"
+                disabled={lifecycleBusy}
+                onClick={handleCloseTicketConfirmed}
+                className="px-3.5 py-1.5 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-40"
+              >
+                {lifecycleBusy ? 'Closing...' : 'Confirm Close'}
+              </button>
             </div>
           </div>
         </div>

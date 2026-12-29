@@ -29,10 +29,17 @@ import {
   syncGmailInbox,
   toPublicEmailAccount
 } from '../services/gmailOAuthService';
+import {
+  FERO_SUGGESTED_QUESTIONS,
+  generateFeroSupportReply,
+  getFeroSupportModel,
+  isFeroSupportConfigured,
+  type FeroAiChatFn
+} from '../services/feroSupportService';
 import { buildDefaultSuggestedRules, runAutomationRules } from '../services/supportAutomation';
-import { escapeHtml, getCanonicalAppUrl, parseCookieHeader } from '../services/supportCrypto';
+import { escapeHtml, generateOpaqueToken, getCanonicalAppUrl, hashTokenSha256, parseCookieHeader } from '../services/supportCrypto';
 import { defaultSupportRepository, type SupportRepository } from '../services/supportRepository';
-import { createSupportDomainService, type SupportActor } from '../services/supportService';
+import { canActorAccessFeroConversation, createSupportDomainService, type SupportActor } from '../services/supportService';
 
 // Lightweight in-memory rate limiter for public & sensitive endpoints
 function createRateLimiter(windowMs: number, maxHits: number, keyPrefix: string) {
@@ -104,7 +111,14 @@ function isSameOriginHeaderValid(req: Request): boolean {
   }
 }
 
-export function createSupportApiRouter(repo: SupportRepository = defaultSupportRepository): Router {
+export interface SupportApiRouterOptions {
+  feroAiCall?: FeroAiChatFn;
+}
+
+export function createSupportApiRouter(
+  repo: SupportRepository = defaultSupportRepository,
+  options: SupportApiRouterOptions = {}
+): Router {
   const router = Router();
   const service = createSupportDomainService(repo);
 
@@ -112,6 +126,7 @@ export function createSupportApiRouter(repo: SupportRepository = defaultSupportR
   const guestLookupLimit = createRateLimiter(60_000, 20, 'sup_guest');
   const replyLimit = createRateLimiter(60_000, 30, 'sup_reply');
   const kbFeedbackLimit = createRateLimiter(60_000, 30, 'sup_kb_fb');
+  const feroChatLimit = createRateLimiter(60_000, 20, 'sup_fero_chat');
 
   function actorFromAdmin(req: CommunityAuthenticatedRequest): SupportActor {
     const u = req.communityUser!;
@@ -254,6 +269,7 @@ export function createSupportApiRouter(repo: SupportRepository = defaultSupportR
         source: (body.source as SupportTicketSource) || 'support_centre',
         contentRef: body.contentRef || null,
         pageUrl: body.pageUrl || null,
+        emailOptIn: typeof body.emailOptIn === 'boolean' ? body.emailOptIn : undefined,
         attachments: Array.isArray(body.attachments) ? body.attachments : []
       });
       return sendOk(res, result, 201);
@@ -337,6 +353,306 @@ export function createSupportApiRouter(repo: SupportRepository = defaultSupportR
       const u = req.communityUser!;
       const count = await repo.markAllNotificationsRead(u.email, 'customer', u.uid);
       return sendOk(res, { markedRead: count });
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  // Customer communication preferences (explicit email opt-in)
+  router.get('/my/preferences', requireCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const u = req.communityUser!;
+      const existing = await repo.getCustomerPreferences(u.uid);
+      return sendOk(
+        res,
+        existing || {
+          userId: u.uid,
+          email: u.email,
+          emailOptIn: false,
+          notifyTicketCreated: true,
+          notifyHumanReply: true,
+          notifyStatusChange: true,
+          updatedAt: new Date(0).toISOString()
+        }
+      );
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.put('/my/preferences', requireCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const u = req.communityUser!;
+      const b = req.body || {};
+      const updated = await repo.upsertCustomerPreferences({
+        userId: u.uid,
+        email: u.email,
+        emailOptIn: Boolean(b.emailOptIn),
+        notifyTicketCreated: b.notifyTicketCreated !== false,
+        notifyHumanReply: b.notifyHumanReply !== false,
+        notifyStatusChange: b.notifyStatusChange !== false
+      });
+      return sendOk(res, updated);
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // FERO AI Support Channel (Gemini-backed; strict ownership + rate limiting)
+  // -------------------------------------------------------------------------
+  function resolveFeroActor(req: CommunityAuthenticatedRequest): {
+    kind: 'customer' | 'guest';
+    userId?: string;
+    email: string;
+    displayName: string;
+    emailVerified?: boolean;
+    guestTokenHash?: string;
+  } {
+    if (req.communityUser) {
+      return {
+        kind: 'customer',
+        userId: req.communityUser.uid,
+        email: req.communityUser.email,
+        displayName: req.communityUser.displayName,
+        emailVerified: true
+      };
+    }
+    const rawGuestToken = String(req.headers['x-fero-guest-token'] || req.query.guestToken || '').trim();
+    return {
+      kind: 'guest',
+      email: '',
+      displayName: 'Guest',
+      guestTokenHash: rawGuestToken.length >= 20 ? hashTokenSha256(rawGuestToken) : undefined
+    };
+  }
+
+  router.get('/fero/status', (_req: Request, res: Response) => {
+    const available = Boolean(options.feroAiCall) || isFeroSupportConfigured();
+    return sendOk(res, {
+      available,
+      provider: 'gemini',
+      model: getFeroSupportModel(),
+      reason: available ? undefined : 'FERO AI is temporarily unavailable. Human Support is always available directly.',
+      suggestedQuestions: FERO_SUGGESTED_QUESTIONS
+    });
+  });
+
+  router.get('/fero/conversations', optionalCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const actor = resolveFeroActor(req);
+      if (actor.kind === 'guest' && !actor.guestTokenHash) {
+        return sendOk(res, []);
+      }
+      const list = await repo.listFeroConversations({
+        userId: actor.userId,
+        guestTokenHash: actor.guestTokenHash,
+        limit: 30
+      });
+      return sendOk(res, list);
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.post('/fero/conversations', feroChatLimit, optionalCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const actor = resolveFeroActor(req);
+      let guestToken: string | undefined;
+      let guestTokenHash = actor.guestTokenHash;
+      if (actor.kind === 'guest' && !guestTokenHash) {
+        guestToken = generateOpaqueToken(32);
+        guestTokenHash = hashTokenSha256(guestToken);
+      }
+      const titleRaw = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const conv = await repo.createFeroConversation({
+        userId: actor.userId || null,
+        guestTokenHash: actor.kind === 'guest' ? guestTokenHash || null : null,
+        requesterEmail: actor.email || null,
+        requesterName: actor.displayName || null,
+        title: titleRaw.slice(0, 80) || 'FERO Support Chat',
+        status: 'active',
+        lastMessagePreview: null,
+        lastMessageAt: new Date().toISOString()
+      });
+      return sendOk(res, { conversation: conv, guestToken }, 201);
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.get('/fero/conversations/:id', optionalCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const actor = resolveFeroActor(req);
+      const conv = await repo.getFeroConversationById(req.params.id);
+      if (!conv) return res.status(404).json({ success: false, error: { code: 'CONVERSATION_NOT_FOUND', message: 'Conversation not found.' } });
+      if (!canActorAccessFeroConversation(actor, conv)) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Access denied.' } });
+      }
+      const messages = await repo.listFeroMessages(conv.id, 150);
+      const linkedTicket = conv.escalatedTicketId ? await repo.getTicketById(conv.escalatedTicketId) : null;
+      return sendOk(res, { conversation: conv, messages, linkedTicket });
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.post('/fero/conversations/:id/messages', feroChatLimit, optionalCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const actor = resolveFeroActor(req);
+      const conv = await repo.getFeroConversationById(req.params.id);
+      if (!conv) return res.status(404).json({ success: false, error: { code: 'CONVERSATION_NOT_FOUND', message: 'Conversation not found.' } });
+      if (!canActorAccessFeroConversation(actor, conv)) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Access denied.' } });
+      }
+      const content = String(req.body?.message || req.body?.content || '').trim();
+      if (!content) {
+        return res.status(400).json({ success: false, error: { code: 'EMPTY_MESSAGE', message: 'Please enter a message.' } });
+      }
+      if (content.length > 4000) {
+        return res.status(400).json({ success: false, error: { code: 'MESSAGE_TOO_LONG', message: 'Message must be 4,000 characters or fewer.' } });
+      }
+
+      const historyBefore = await repo.listFeroMessages(conv.id, 30);
+      const customerMsg = await repo.addFeroMessage({
+        conversationId: conv.id,
+        senderType: 'customer',
+        content,
+        metadata: {}
+      });
+
+      // Update conversation title from first user message
+      const nowIso = new Date().toISOString();
+      const nextTitle =
+        historyBefore.length === 0 && (conv.title === 'FERO Support Chat' || !conv.title)
+          ? content.replace(/\s+/g, ' ').slice(0, 60)
+          : conv.title;
+
+      await repo.updateFeroConversation(conv.id, {
+        title: nextTitle,
+        status: conv.status === 'escalated' ? 'escalated' : 'active',
+        lastMessagePreview: content.slice(0, 160),
+        lastMessageAt: nowIso
+      });
+
+      const kbArticles = await repo.listKbArticles({ publishedOnly: true }).catch(() => []);
+      try {
+        const ai = await generateFeroSupportReply({
+          userMessage: content,
+          history: historyBefore,
+          kbArticles,
+          aiCall: options.feroAiCall
+        });
+        const aiMsg = await repo.addFeroMessage({
+          conversationId: conv.id,
+          senderType: 'fero_ai',
+          content: ai.reply,
+          metadata: {
+            confidence: ai.confidence,
+            suggestEscalation: ai.suggestEscalation,
+            escalationReason: ai.escalationReason,
+            detectedFrustration: ai.detectedFrustration,
+            statusVerified: ai.statusVerified,
+            modelProvider: ai.modelProvider
+          }
+        });
+        const updatedConv = await repo.updateFeroConversation(conv.id, {
+          lastMessagePreview: ai.reply.slice(0, 160),
+          lastMessageAt: new Date().toISOString()
+        });
+        return sendOk(res, {
+          conversation: updatedConv || conv,
+          customerMessage: customerMsg,
+          aiMessage: aiMsg
+        });
+      } catch (aiErr: any) {
+        return res.status(aiErr?.statusCode || 503).json({
+          success: false,
+          error: {
+            code: aiErr?.code || 'FERO_UNAVAILABLE',
+            message:
+              aiErr?.message ||
+              'FERO AI is temporarily unavailable. Your message was saved—you can retry or contact Human Support directly.'
+          },
+          data: {
+            customerMessage: customerMsg,
+            humanSupportAvailable: true
+          }
+        });
+      }
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.post('/fero/conversations/:id/end', optionalCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const actor = resolveFeroActor(req);
+      const conv = await repo.getFeroConversationById(req.params.id);
+      if (!conv) return res.status(404).json({ success: false, error: { code: 'CONVERSATION_NOT_FOUND', message: 'Conversation not found.' } });
+      if (!canActorAccessFeroConversation(actor, conv)) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Access denied.' } });
+      }
+      const outcome = typeof req.body?.outcome === 'string' && req.body.outcome.trim()
+        ? req.body.outcome.trim().slice(0, 120)
+        : 'Ended by customer';
+      const updated = await repo.updateFeroConversation(conv.id, {
+        status: conv.status === 'escalated' ? 'escalated' : 'ended',
+        outcome: conv.status === 'escalated' ? conv.outcome : outcome,
+        endedAt: new Date().toISOString()
+      });
+      return sendOk(res, updated);
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.post('/fero/conversations/:id/escalate/preview', optionalCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const actor = resolveFeroActor(req);
+      const emailHint = actor.email || (typeof req.body?.email === 'string' ? req.body.email : undefined);
+      const preview = await service.previewFeroEscalation({
+        conversationId: req.params.id,
+        actor: {
+          kind: actor.kind,
+          userId: actor.userId,
+          email: emailHint,
+          guestTokenHash: actor.guestTokenHash
+        },
+        reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+        aiCall: options.feroAiCall
+      });
+      return sendOk(res, preview);
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.post('/fero/conversations/:id/escalate', publicCreateLimit, optionalCommunityUser, async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const actor = resolveFeroActor(req);
+      const b = req.body || {};
+      const email = actor.email || String(b.email || '').trim();
+      const displayName = actor.kind === 'customer' ? actor.displayName : String(b.name || 'ULTRA+ Guest').trim();
+      const result = await service.escalateFeroConversation({
+        conversationId: req.params.id,
+        actor: {
+          kind: actor.kind,
+          userId: actor.userId,
+          email,
+          displayName,
+          emailVerified: actor.emailVerified,
+          guestTokenHash: actor.guestTokenHash
+        },
+        consentConfirmed: Boolean(b.consentConfirmed),
+        reason: typeof b.reason === 'string' ? b.reason : undefined,
+        emailOptIn: typeof b.emailOptIn === 'boolean' ? b.emailOptIn : undefined,
+        continueExistingTicketId: typeof b.continueExistingTicketId === 'string' && b.continueExistingTicketId.trim() ? b.continueExistingTicketId.trim() : null,
+        overrideSubject: typeof b.subject === 'string' ? b.subject : undefined,
+        overrideCategorySlug: typeof b.categorySlug === 'string' ? b.categorySlug : undefined,
+        aiCall: options.feroAiCall
+      });
+      return sendOk(res, result, 201);
     } catch (err) {
       return sendErr(res, err);
     }
@@ -575,6 +891,41 @@ setTimeout(function(){ window.close(); }, ${ok ? 900 : 4000});
         tags: Array.isArray(b.tags) ? b.tags : undefined
       });
       return sendOk(res, updated);
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.post('/tickets/:id/close', async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const updated = await service.closeTicketAdmin(
+        actorFromAdmin(req),
+        req.params.id,
+        typeof req.body?.reason === 'string' ? req.body.reason : undefined
+      );
+      return sendOk(res, updated);
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.post('/tickets/:id/reopen', async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const updated = await service.reopenTicketAdmin(
+        actorFromAdmin(req),
+        req.params.id,
+        typeof req.body?.reason === 'string' ? req.body.reason : undefined
+      );
+      return sendOk(res, updated);
+    } catch (err) {
+      return sendErr(res, err);
+    }
+  });
+
+  router.get('/tickets/:id/escalation', async (req: CommunityAuthenticatedRequest, res: Response) => {
+    try {
+      const escalation = await repo.getFeroEscalationByTicketId(req.params.id);
+      return sendOk(res, escalation);
     } catch (err) {
       return sendErr(res, err);
     }

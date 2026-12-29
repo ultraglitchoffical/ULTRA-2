@@ -12,6 +12,9 @@ import {
   SUPPORT_PRIORITIES,
   SUPPORT_STATUSES,
   SUPPORT_STORAGE_BUCKET,
+  type FeroEscalationRecord,
+  type FeroSupportConversation,
+  type FeroSupportMessage,
   type PaginatedTicketsResult,
   type SupportAdminMember,
   type SupportAnalyticsSummary,
@@ -19,6 +22,7 @@ import {
   type SupportAutomationRule,
   type SupportCategory,
   type SupportCustomerNote,
+  type SupportCustomerPreferences,
   type SupportCustomerProfile,
   type SupportEmailAccountPublic,
   type SupportEmailSyncLog,
@@ -171,6 +175,28 @@ export interface SupportRepository {
   listAdmins(): Promise<SupportAdminMember[]>;
   upsertAdmin(input: { email: string; displayName: string; role: 'owner' | 'admin' | 'agent'; isActive: boolean }): Promise<SupportAdminMember>;
   deleteAdmin(id: string): Promise<boolean>;
+
+  // Customer Preferences (optional email opt-in)
+  getCustomerPreferences(userId: string): Promise<SupportCustomerPreferences | null>;
+  upsertCustomerPreferences(input: {
+    userId: string;
+    email: string;
+    emailOptIn: boolean;
+    notifyTicketCreated?: boolean;
+    notifyHumanReply?: boolean;
+    notifyStatusChange?: boolean;
+  }): Promise<SupportCustomerPreferences>;
+
+  // FERO AI Support Conversations, Messages & Escalations
+  createFeroConversation(input: Omit<FeroSupportConversation, 'id' | 'createdAt' | 'updatedAt'>): Promise<FeroSupportConversation>;
+  getFeroConversationById(id: string): Promise<FeroSupportConversation | null>;
+  listFeroConversations(options: { userId?: string; guestTokenHash?: string; limit?: number }): Promise<FeroSupportConversation[]>;
+  updateFeroConversation(id: string, patch: Partial<FeroSupportConversation>): Promise<FeroSupportConversation | null>;
+  addFeroMessage(input: Omit<FeroSupportMessage, 'id' | 'createdAt'>): Promise<FeroSupportMessage>;
+  listFeroMessages(conversationId: string, limit?: number): Promise<FeroSupportMessage[]>;
+  createFeroEscalation(input: Omit<FeroEscalationRecord, 'id' | 'createdAt'>): Promise<FeroEscalationRecord>;
+  getFeroEscalationByTicketId(ticketId: string): Promise<FeroEscalationRecord | null>;
+  findOpenTicketsForCustomer(userId?: string | null, email?: string | null): Promise<SupportTicket[]>;
 
   // Analytics
   getAnalytics(rangeDays: number): Promise<SupportAnalyticsSummary>;
@@ -359,7 +385,74 @@ function mapTicketRow(r: any): SupportTicket {
     lastAdminReplyAt: r.last_admin_reply_at,
     unreadByAdmin: Boolean(r.unread_by_admin),
     unreadByCustomer: Boolean(r.unread_by_customer),
+    emailOptIn: Boolean(r.email_opt_in),
+    feroConversationId: r.fero_conversation_id || null,
+    escalationSummary: r.escalation_summary || null,
+    escalationReason: r.escalation_reason || null,
+    escalatedAt: r.escalated_at || null,
     createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+function mapFeroConversationRow(r: any): FeroSupportConversation {
+  return {
+    id: r.id,
+    userId: r.user_id || null,
+    guestTokenHash: r.guest_token_hash || null,
+    requesterEmail: r.requester_email || null,
+    requesterName: r.requester_name || null,
+    title: r.title || 'FERO Support Chat',
+    status: r.status || 'active',
+    outcome: r.outcome || null,
+    escalatedTicketId: r.escalated_ticket_id || null,
+    lastMessagePreview: r.last_message_preview || null,
+    lastMessageAt: r.last_message_at || r.created_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at || r.created_at,
+    endedAt: r.ended_at || null
+  };
+}
+
+function mapFeroMessageRow(r: any): FeroSupportMessage {
+  return {
+    id: r.id,
+    conversationId: r.conversation_id,
+    senderType: r.sender_type,
+    content: r.content,
+    metadata: r.metadata || {},
+    createdAt: r.created_at
+  };
+}
+
+function mapFeroEscalationRow(r: any): FeroEscalationRecord {
+  return {
+    id: r.id,
+    conversationId: r.conversation_id,
+    ticketId: r.ticket_id,
+    userId: r.user_id || null,
+    requesterEmail: r.requester_email,
+    customerProblem: r.customer_problem,
+    aiUnderstanding: r.ai_understanding,
+    stepsAttempted: Array.isArray(r.steps_attempted) ? r.steps_attempted : [],
+    stepResults: r.step_results || null,
+    errorDetails: r.error_details || null,
+    conversationContext: r.conversation_context,
+    escalationReason: r.escalation_reason,
+    consentGivenAt: r.consent_given_at,
+    createdAt: r.created_at
+  };
+}
+
+function mapPreferencesRow(r: any): SupportCustomerPreferences {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    email: r.email,
+    emailOptIn: Boolean(r.email_opt_in),
+    notifyTicketCreated: r.notify_ticket_created !== false,
+    notifyHumanReply: r.notify_human_reply !== false,
+    notifyStatusChange: r.notify_status_change !== false,
     updatedAt: r.updated_at
   };
 }
@@ -578,7 +671,12 @@ export class SupabaseSupportRepository implements SupportRepository {
       last_customer_reply_at: input.lastCustomerReplyAt || null,
       last_admin_reply_at: input.lastAdminReplyAt || null,
       unread_by_admin: input.unreadByAdmin,
-      unread_by_customer: input.unreadByCustomer
+      unread_by_customer: input.unreadByCustomer,
+      email_opt_in: Boolean(input.emailOptIn),
+      fero_conversation_id: input.feroConversationId || null,
+      escalation_summary: input.escalationSummary || null,
+      escalation_reason: input.escalationReason || null,
+      escalated_at: input.escalatedAt || null
     };
     if (input.ticketNumber) payload.ticket_number = input.ticketNumber;
 
@@ -649,13 +747,31 @@ export class SupabaseSupportRepository implements SupportRepository {
     if (filters.status && filters.status !== 'all') {
       if (filters.status === 'active') {
         query = query.in('status', ['new', 'open', 'in_progress', 'waiting_customer', 'waiting_internal', 'escalated']);
+      } else if (filters.status === 'open_group') {
+        query = query.in('status', ['new', 'open', 'in_progress', 'escalated']);
+      } else if (filters.status === 'pending_group') {
+        query = query.in('status', ['waiting_customer', 'waiting_internal']);
       } else {
         query = query.eq('status', filters.status);
       }
     }
-    if (filters.priority && filters.priority !== 'all') query = query.eq('priority', filters.priority);
+    if (filters.priority && filters.priority !== 'all') {
+      if (filters.priority === 'high_group') {
+        query = query.in('priority', ['high', 'urgent', 'critical']);
+      } else {
+        query = query.eq('priority', filters.priority);
+      }
+    }
     if (filters.category && filters.category !== 'all') query = query.eq('category_slug', filters.category);
-    if (filters.source && filters.source !== 'all') query = query.eq('source', filters.source);
+    if (filters.source && filters.source !== 'all') {
+      if (filters.source === 'fero_escalations' || filters.source === 'fero_ai_escalation') {
+        query = query.eq('source', 'fero_ai_escalation');
+      } else if (filters.source === 'human_created') {
+        query = query.neq('source', 'fero_ai_escalation');
+      } else {
+        query = query.eq('source', filters.source);
+      }
+    }
     if (filters.tag) query = query.contains('tags', [filters.tag]);
     if (filters.search && filters.search.trim()) {
       const s = filters.search.trim().replace(/[%,()]/g, '');
@@ -712,7 +828,12 @@ export class SupabaseSupportRepository implements SupportRepository {
       ['lastCustomerReplyAt', 'last_customer_reply_at'],
       ['lastAdminReplyAt', 'last_admin_reply_at'],
       ['unreadByAdmin', 'unread_by_admin'],
-      ['unreadByCustomer', 'unread_by_customer']
+      ['unreadByCustomer', 'unread_by_customer'],
+      ['emailOptIn', 'email_opt_in'],
+      ['feroConversationId', 'fero_conversation_id'],
+      ['escalationSummary', 'escalation_summary'],
+      ['escalationReason', 'escalation_reason'],
+      ['escalatedAt', 'escalated_at']
     ];
     for (const [k, col] of map) {
       if (patch[k] !== undefined) dbPatch[col] = patch[k];
@@ -1759,6 +1880,195 @@ export class SupabaseSupportRepository implements SupportRepository {
     return true;
   }
 
+  async getCustomerPreferences(userId: string): Promise<SupportCustomerPreferences | null> {
+    const { data, error } = await this.getClient()
+      .from('support_customer_preferences')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
+    assertNoError(error, 'getCustomerPreferences');
+    return data ? mapPreferencesRow(data) : null;
+  }
+
+  async upsertCustomerPreferences(input: {
+    userId: string;
+    email: string;
+    emailOptIn: boolean;
+    notifyTicketCreated?: boolean;
+    notifyHumanReply?: boolean;
+    notifyStatusChange?: boolean;
+  }): Promise<SupportCustomerPreferences> {
+    const { data, error } = await this.getClient()
+      .from('support_customer_preferences')
+      .upsert(
+        {
+          user_id: input.userId,
+          email: normalizeEmail(input.email),
+          email_opt_in: Boolean(input.emailOptIn),
+          notify_ticket_created: input.notifyTicketCreated !== false,
+          notify_human_reply: input.notifyHumanReply !== false,
+          notify_status_change: input.notifyStatusChange !== false,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: 'user_id' }
+      )
+      .select('*')
+      .single();
+    assertNoError(error, 'upsertCustomerPreferences');
+    return mapPreferencesRow(data);
+  }
+
+  async createFeroConversation(
+    input: Omit<FeroSupportConversation, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<FeroSupportConversation> {
+    const { data, error } = await this.getClient()
+      .from('support_fero_conversations')
+      .insert({
+        user_id: input.userId || null,
+        guest_token_hash: input.guestTokenHash || null,
+        requester_email: input.requesterEmail ? normalizeEmail(input.requesterEmail) : null,
+        requester_name: input.requesterName || null,
+        title: input.title || 'FERO Support Chat',
+        status: input.status || 'active',
+        outcome: input.outcome || null,
+        escalated_ticket_id: input.escalatedTicketId || null,
+        last_message_preview: input.lastMessagePreview || null,
+        last_message_at: input.lastMessageAt || new Date().toISOString(),
+        ended_at: input.endedAt || null
+      })
+      .select('*')
+      .single();
+    assertNoError(error, 'createFeroConversation');
+    return mapFeroConversationRow(data);
+  }
+
+  async getFeroConversationById(id: string): Promise<FeroSupportConversation | null> {
+    const { data, error } = await this.getClient()
+      .from('support_fero_conversations')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+    assertNoError(error, 'getFeroConversationById');
+    return data ? mapFeroConversationRow(data) : null;
+  }
+
+  async listFeroConversations(options: { userId?: string; guestTokenHash?: string; limit?: number }): Promise<FeroSupportConversation[]> {
+    const limit = Math.min(50, Math.max(1, options.limit || 25));
+    let q = this.getClient()
+      .from('support_fero_conversations')
+      .select('*')
+      .order('last_message_at', { ascending: false })
+      .limit(limit);
+    if (options.userId) {
+      q = q.eq('user_id', options.userId);
+    } else if (options.guestTokenHash) {
+      q = q.eq('guest_token_hash', options.guestTokenHash);
+    } else {
+      return [];
+    }
+    const { data, error } = await q;
+    assertNoError(error, 'listFeroConversations');
+    return (data || []).map(mapFeroConversationRow);
+  }
+
+  async updateFeroConversation(id: string, patch: Partial<FeroSupportConversation>): Promise<FeroSupportConversation | null> {
+    const dbPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (patch.title !== undefined) dbPatch.title = patch.title;
+    if (patch.status !== undefined) dbPatch.status = patch.status;
+    if (patch.outcome !== undefined) dbPatch.outcome = patch.outcome;
+    if (patch.escalatedTicketId !== undefined) dbPatch.escalated_ticket_id = patch.escalatedTicketId;
+    if (patch.requesterEmail !== undefined) dbPatch.requester_email = patch.requesterEmail ? normalizeEmail(patch.requesterEmail) : null;
+    if (patch.requesterName !== undefined) dbPatch.requester_name = patch.requesterName;
+    if (patch.lastMessagePreview !== undefined) dbPatch.last_message_preview = patch.lastMessagePreview;
+    if (patch.lastMessageAt !== undefined) dbPatch.last_message_at = patch.lastMessageAt;
+    if (patch.endedAt !== undefined) dbPatch.ended_at = patch.endedAt;
+    const { data, error } = await this.getClient()
+      .from('support_fero_conversations')
+      .update(dbPatch)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle();
+    assertNoError(error, 'updateFeroConversation');
+    return data ? mapFeroConversationRow(data) : null;
+  }
+
+  async addFeroMessage(input: Omit<FeroSupportMessage, 'id' | 'createdAt'>): Promise<FeroSupportMessage> {
+    const { data, error } = await this.getClient()
+      .from('support_fero_messages')
+      .insert({
+        conversation_id: input.conversationId,
+        sender_type: input.senderType,
+        content: input.content,
+        metadata: input.metadata || {}
+      })
+      .select('*')
+      .single();
+    assertNoError(error, 'addFeroMessage');
+    return mapFeroMessageRow(data);
+  }
+
+  async listFeroMessages(conversationId: string, limit = 100): Promise<FeroSupportMessage[]> {
+    const { data, error } = await this.getClient()
+      .from('support_fero_messages')
+      .select('*')
+      .eq('conversation_id', conversationId)
+      .order('created_at', { ascending: true })
+      .limit(Math.min(200, Math.max(1, limit)));
+    assertNoError(error, 'listFeroMessages');
+    return (data || []).map(mapFeroMessageRow);
+  }
+
+  async createFeroEscalation(input: Omit<FeroEscalationRecord, 'id' | 'createdAt'>): Promise<FeroEscalationRecord> {
+    const { data, error } = await this.getClient()
+      .from('support_fero_escalations')
+      .insert({
+        conversation_id: input.conversationId,
+        ticket_id: input.ticketId,
+        user_id: input.userId || null,
+        requester_email: normalizeEmail(input.requesterEmail),
+        customer_problem: input.customerProblem,
+        ai_understanding: input.aiUnderstanding,
+        steps_attempted: input.stepsAttempted || [],
+        step_results: input.stepResults || null,
+        error_details: input.errorDetails || null,
+        conversation_context: input.conversationContext,
+        escalation_reason: input.escalationReason,
+        consent_given_at: input.consentGivenAt
+      })
+      .select('*')
+      .single();
+    assertNoError(error, 'createFeroEscalation');
+    return mapFeroEscalationRow(data);
+  }
+
+  async getFeroEscalationByTicketId(ticketId: string): Promise<FeroEscalationRecord | null> {
+    const { data, error } = await this.getClient()
+      .from('support_fero_escalations')
+      .select('*')
+      .eq('ticket_id', ticketId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    assertNoError(error, 'getFeroEscalationByTicketId');
+    return data ? mapFeroEscalationRow(data) : null;
+  }
+
+  async findOpenTicketsForCustomer(userId?: string | null, email?: string | null): Promise<SupportTicket[]> {
+    if (!userId && !email) return [];
+    let q = this.getClient()
+      .from('support_tickets')
+      .select('*')
+      .is('merged_into_ticket_id', null)
+      .in('status', ['new', 'open', 'in_progress', 'waiting_customer', 'waiting_internal', 'escalated'])
+      .order('updated_at', { ascending: false })
+      .limit(5);
+    if (userId) q = q.eq('user_id', userId);
+    else if (email) q = q.ilike('requester_email', normalizeEmail(email));
+    const { data, error } = await q;
+    assertNoError(error, 'findOpenTicketsForCustomer');
+    return (data || []).map(mapTicketRow);
+  }
+
   async getAnalytics(rangeDays: number): Promise<SupportAnalyticsSummary> {
     const [{ data: ticketRows, error }, categories] = await Promise.all([
       this.getClient().from('support_tickets').select('*').limit(5000),
@@ -1794,6 +2104,10 @@ export class InMemorySupportRepository implements SupportRepository {
   private syncLogs: SupportEmailSyncLog[] = [];
   private settings: SupportSettings = { ...DEFAULT_SUPPORT_SETTINGS, updatedAt: new Date().toISOString() };
   private admins = new Map<string, SupportAdminMember>();
+  private preferences = new Map<string, SupportCustomerPreferences>();
+  private feroConversations = new Map<string, FeroSupportConversation>();
+  private feroMessages = new Map<string, FeroSupportMessage>();
+  private feroEscalations = new Map<string, FeroEscalationRecord>();
 
   constructor() {
     const now = new Date().toISOString();
@@ -1897,13 +2211,34 @@ export class InMemorySupportRepository implements SupportRepository {
       if (filters.status === 'active') {
         const active = new Set(['new', 'open', 'in_progress', 'waiting_customer', 'waiting_internal', 'escalated']);
         items = items.filter((t) => active.has(t.status));
+      } else if (filters.status === 'open_group') {
+        const openG = new Set(['new', 'open', 'in_progress', 'escalated']);
+        items = items.filter((t) => openG.has(t.status));
+      } else if (filters.status === 'pending_group') {
+        const pendG = new Set(['waiting_customer', 'waiting_internal']);
+        items = items.filter((t) => pendG.has(t.status));
       } else {
         items = items.filter((t) => t.status === filters.status);
       }
     }
-    if (filters.priority && filters.priority !== 'all') items = items.filter((t) => t.priority === filters.priority);
+    if (filters.priority && filters.priority !== 'all') {
+      if (filters.priority === 'high_group') {
+        const hg = new Set(['high', 'urgent', 'critical']);
+        items = items.filter((t) => hg.has(t.priority));
+      } else {
+        items = items.filter((t) => t.priority === filters.priority);
+      }
+    }
     if (filters.category && filters.category !== 'all') items = items.filter((t) => t.categorySlug === filters.category);
-    if (filters.source && filters.source !== 'all') items = items.filter((t) => t.source === filters.source);
+    if (filters.source && filters.source !== 'all') {
+      if (filters.source === 'fero_escalations' || filters.source === 'fero_ai_escalation') {
+        items = items.filter((t) => t.source === 'fero_ai_escalation');
+      } else if (filters.source === 'human_created') {
+        items = items.filter((t) => t.source !== 'fero_ai_escalation');
+      } else {
+        items = items.filter((t) => t.source === filters.source);
+      }
+    }
     if (filters.tag) items = items.filter((t) => t.tags.includes(filters.tag!));
     if (filters.search && filters.search.trim()) {
       const s = filters.search.trim().toLowerCase();
@@ -2413,6 +2748,129 @@ export class InMemorySupportRepository implements SupportRepository {
     const cur = this.admins.get(id);
     if (!cur || cur.role === 'owner') return false;
     return this.admins.delete(id);
+  }
+
+  async getCustomerPreferences(userId: string): Promise<SupportCustomerPreferences | null> {
+    const p = this.preferences.get(userId);
+    return p ? { ...p } : null;
+  }
+
+  async upsertCustomerPreferences(input: {
+    userId: string;
+    email: string;
+    emailOptIn: boolean;
+    notifyTicketCreated?: boolean;
+    notifyHumanReply?: boolean;
+    notifyStatusChange?: boolean;
+  }): Promise<SupportCustomerPreferences> {
+    const next: SupportCustomerPreferences = {
+      id: this.preferences.get(input.userId)?.id || crypto.randomUUID(),
+      userId: input.userId,
+      email: normalizeEmail(input.email),
+      emailOptIn: Boolean(input.emailOptIn),
+      notifyTicketCreated: input.notifyTicketCreated !== false,
+      notifyHumanReply: input.notifyHumanReply !== false,
+      notifyStatusChange: input.notifyStatusChange !== false,
+      updatedAt: new Date().toISOString()
+    };
+    this.preferences.set(input.userId, next);
+    return { ...next };
+  }
+
+  async createFeroConversation(
+    input: Omit<FeroSupportConversation, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<FeroSupportConversation> {
+    const now = new Date().toISOString();
+    const conv: FeroSupportConversation = {
+      ...input,
+      id: crypto.randomUUID(),
+      createdAt: now,
+      updatedAt: now
+    };
+    this.feroConversations.set(conv.id, conv);
+    return { ...conv };
+  }
+
+  async getFeroConversationById(id: string): Promise<FeroSupportConversation | null> {
+    const c = this.feroConversations.get(id);
+    return c ? { ...c } : null;
+  }
+
+  async listFeroConversations(options: { userId?: string; guestTokenHash?: string; limit?: number }): Promise<FeroSupportConversation[]> {
+    const limit = Math.min(50, Math.max(1, options.limit || 25));
+    return [...this.feroConversations.values()]
+      .filter((c) => {
+        if (options.userId) return c.userId === options.userId;
+        if (options.guestTokenHash) return c.guestTokenHash === options.guestTokenHash;
+        return false;
+      })
+      .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt))
+      .slice(0, limit)
+      .map((c) => ({ ...c }));
+  }
+
+  async updateFeroConversation(id: string, patch: Partial<FeroSupportConversation>): Promise<FeroSupportConversation | null> {
+    const cur = this.feroConversations.get(id);
+    if (!cur) return null;
+    const next: FeroSupportConversation = {
+      ...cur,
+      ...patch,
+      id: cur.id,
+      updatedAt: new Date().toISOString()
+    };
+    this.feroConversations.set(id, next);
+    return { ...next };
+  }
+
+  async addFeroMessage(input: Omit<FeroSupportMessage, 'id' | 'createdAt'>): Promise<FeroSupportMessage> {
+    const msg: FeroSupportMessage = {
+      ...input,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString()
+    };
+    this.feroMessages.set(msg.id, msg);
+    return { ...msg };
+  }
+
+  async listFeroMessages(conversationId: string, limit = 100): Promise<FeroSupportMessage[]> {
+    return [...this.feroMessages.values()]
+      .filter((m) => m.conversationId === conversationId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(0, Math.min(200, Math.max(1, limit)))
+      .map((m) => ({ ...m }));
+  }
+
+  async createFeroEscalation(input: Omit<FeroEscalationRecord, 'id' | 'createdAt'>): Promise<FeroEscalationRecord> {
+    const rec: FeroEscalationRecord = {
+      ...input,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString()
+    };
+    this.feroEscalations.set(rec.id, rec);
+    return { ...rec };
+  }
+
+  async getFeroEscalationByTicketId(ticketId: string): Promise<FeroEscalationRecord | null> {
+    const hits = [...this.feroEscalations.values()]
+      .filter((e) => e.ticketId === ticketId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return hits[0] ? { ...hits[0] } : null;
+  }
+
+  async findOpenTicketsForCustomer(userId?: string | null, email?: string | null): Promise<SupportTicket[]> {
+    if (!userId && !email) return [];
+    const active = new Set(['new', 'open', 'in_progress', 'waiting_customer', 'waiting_internal', 'escalated']);
+    const normalizedEmail = email ? normalizeEmail(email) : null;
+    return [...this.tickets.values()]
+      .filter((t) => {
+        if (t.mergedIntoTicketId || !active.has(t.status)) return false;
+        if (userId && t.userId === userId) return true;
+        if (normalizedEmail && t.requesterEmail === normalizedEmail) return true;
+        return false;
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 5)
+      .map((t) => ({ ...t }));
   }
 
   async getAnalytics(rangeDays: number): Promise<SupportAnalyticsSummary> {

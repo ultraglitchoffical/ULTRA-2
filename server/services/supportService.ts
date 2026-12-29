@@ -7,6 +7,9 @@ import {
   SUPPORT_INBOX_EMAIL,
   SUPPORT_PRIORITIES,
   SUPPORT_STATUSES,
+  type FeroEscalationPreviewResult,
+  type FeroEscalationRecord,
+  type FeroSupportConversation,
   type SupportMessage,
   type SupportTicket,
   type SupportTicketDetailResult,
@@ -15,6 +18,10 @@ import {
   type SupportTicketSource,
   type SupportTicketStatus
 } from '../../src/types/support';
+import {
+  generateFeroEscalationSummary,
+  type FeroAiChatFn
+} from './feroSupportService';
 import { runAutomationRules } from './supportAutomation';
 import {
   escapeCsvCell,
@@ -59,6 +66,16 @@ export function canActorAccessTicket(actor: SupportActor, ticket: SupportTicket)
     if (ticket.userId && actor.userId && ticket.userId === actor.userId) return true;
     if (actor.emailVerified && ticket.requesterEmail === normalizeEmail(actor.email)) return true;
   }
+  return false;
+}
+
+export function canActorAccessFeroConversation(
+  actor: { kind: 'admin' | 'customer' | 'guest'; userId?: string; guestTokenHash?: string },
+  conv: FeroSupportConversation
+): boolean {
+  if (actor.kind === 'admin' && conv.escalatedTicketId) return true;
+  if (actor.kind === 'customer' && actor.userId && conv.userId === actor.userId) return true;
+  if (actor.kind === 'guest' && actor.guestTokenHash && conv.guestTokenHash === actor.guestTokenHash) return true;
   return false;
 }
 
@@ -126,6 +143,7 @@ export function createSupportDomainService(repo: SupportRepository) {
       source?: SupportTicketSource;
       contentRef?: string | null;
       pageUrl?: string | null;
+      emailOptIn?: boolean;
       attachments?: IncomingAttachmentInput[];
     }) {
       const email = normalizeEmail(params.requesterEmail);
@@ -152,6 +170,12 @@ export function createSupportDomainService(repo: SupportRepository) {
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
 
+      let resolvedEmailOptIn = Boolean(params.emailOptIn);
+      if (params.requesterUserId && params.emailOptIn === undefined) {
+        const prefs = await repo.getCustomerPreferences(params.requesterUserId).catch(() => null);
+        if (prefs) resolvedEmailOptIn = prefs.emailOptIn;
+      }
+
       const recentDup = await repo.findRecentDuplicateTicket(email, normalizeEmailSubject(subject), 24);
       let ticket = await repo.createTicket({
         userId: params.requesterUserId || null,
@@ -177,7 +201,8 @@ export function createSupportDomainService(repo: SupportRepository) {
         lastMessageAt: nowIso,
         lastCustomerReplyAt: nowIso,
         unreadByAdmin: true,
-        unreadByCustomer: false
+        unreadByCustomer: false,
+        emailOptIn: resolvedEmailOptIn
       });
 
       const msg = await repo.addMessage({
@@ -299,12 +324,15 @@ export function createSupportDomainService(repo: SupportRepository) {
       }
 
       const includeInternal = actor.kind === 'admin';
-      const [messages, rawAttachments, events, links, customer] = await Promise.all([
+      const [messages, rawAttachments, events, links, customer, escalation] = await Promise.all([
         repo.listMessages(ticket.id, includeInternal),
         repo.listAttachments(ticket.id, includeInternal),
         includeInternal ? repo.listEvents(ticket.id) : Promise.resolve([]),
         includeInternal ? repo.listTicketLinks(ticket.id) : Promise.resolve([]),
-        includeInternal ? repo.getCustomerProfile(ticket.requesterEmail) : Promise.resolve(null)
+        includeInternal ? repo.getCustomerProfile(ticket.requesterEmail) : Promise.resolve(null),
+        includeInternal && (ticket.source === 'fero_ai_escalation' || ticket.feroConversationId)
+          ? repo.getFeroEscalationByTicketId(ticket.id)
+          : Promise.resolve(null)
       ]);
       const attachments = await attachSignedUrls(repo, rawAttachments);
 
@@ -315,7 +343,7 @@ export function createSupportDomainService(repo: SupportRepository) {
         await repo.updateTicket(ticket.id, { unreadByCustomer: false });
       }
 
-      return { ticket, messages, attachments, events, links, customer };
+      return { ticket, messages, attachments, events, links, customer, escalation };
     },
 
     async addReply(params: {
@@ -709,6 +737,329 @@ export function createSupportDomainService(repo: SupportRepository) {
         summary: `Customer submitted satisfaction rating: ${cleanScore}/5`
       });
       return updated!;
+    },
+
+    async closeTicketAdmin(actor: SupportActor, ticketId: string, reason?: string): Promise<SupportTicket> {
+      if (actor.kind !== 'admin') throw makeHttpError(403, 'FORBIDDEN', 'Administrator access required.');
+      const cur = await repo.getTicketById(ticketId);
+      if (!cur) throw makeHttpError(404, 'TICKET_NOT_FOUND', 'Ticket not found.');
+      const nowIso = new Date().toISOString();
+      const updated =
+        (await repo.updateTicket(ticketId, {
+          status: 'closed',
+          closedAt: nowIso,
+          unreadByCustomer: true,
+          unreadByAdmin: false
+        })) || cur;
+      await repo.addEvent({
+        ticketId,
+        eventType: 'ticket_closed',
+        actorUserId: actor.userId || null,
+        actorEmail: actor.email,
+        actorRole: 'admin',
+        summary: reason ? `Ticket closed by ${actor.displayName}: ${reason.slice(0, 140)}` : `Ticket closed by ${actor.displayName}`
+      });
+      await repo.createNotification({
+        recipientUserId: cur.userId || null,
+        recipientEmail: cur.requesterEmail,
+        recipientRole: 'customer',
+        ticketId: cur.id,
+        ticketNumber: cur.ticketNumber,
+        type: 'status_changed',
+        title: `Ticket ${cur.ticketNumber} closed`,
+        body: reason ? `Closed by support: ${reason.slice(0, 140)}` : 'Your support ticket has been closed. You can reopen it if you still need help.',
+        dedupeKey: `ticket_closed:${cur.id}:${nowIso}`
+      });
+      return updated;
+    },
+
+    async reopenTicketAdmin(actor: SupportActor, ticketId: string, reason?: string): Promise<SupportTicket> {
+      if (actor.kind !== 'admin') throw makeHttpError(403, 'FORBIDDEN', 'Administrator access required.');
+      const cur = await repo.getTicketById(ticketId);
+      if (!cur) throw makeHttpError(404, 'TICKET_NOT_FOUND', 'Ticket not found.');
+      const nowIso = new Date().toISOString();
+      const updated =
+        (await repo.updateTicket(ticketId, {
+          status: 'open',
+          reopenedCount: (cur.reopenedCount || 0) + 1,
+          resolvedAt: null,
+          closedAt: null,
+          unreadByAdmin: false,
+          unreadByCustomer: true
+        })) || cur;
+      await repo.addEvent({
+        ticketId,
+        eventType: 'ticket_reopened',
+        actorUserId: actor.userId || null,
+        actorEmail: actor.email,
+        actorRole: 'admin',
+        summary: reason ? `Ticket reopened by ${actor.displayName}: ${reason.slice(0, 140)}` : `Ticket reopened by ${actor.displayName}`
+      });
+      await repo.createNotification({
+        recipientUserId: cur.userId || null,
+        recipientEmail: cur.requesterEmail,
+        recipientRole: 'customer',
+        ticketId: cur.id,
+        ticketNumber: cur.ticketNumber,
+        type: 'status_changed',
+        title: `Ticket ${cur.ticketNumber} reopened`,
+        body: reason ? `Reopened by support: ${reason.slice(0, 140)}` : 'Your support ticket has been reopened for further follow-up.',
+        dedupeKey: `ticket_reopened:${cur.id}:${nowIso}`
+      });
+      return updated;
+    },
+
+    async previewFeroEscalation(params: {
+      conversationId: string;
+      actor: { kind: 'admin' | 'customer' | 'guest'; userId?: string; email?: string; guestTokenHash?: string };
+      reason?: string;
+      aiCall?: FeroAiChatFn;
+    }): Promise<FeroEscalationPreviewResult> {
+      const conv = await repo.getFeroConversationById(params.conversationId);
+      if (!conv) throw makeHttpError(404, 'CONVERSATION_NOT_FOUND', 'FERO conversation not found.');
+      if (!canActorAccessFeroConversation(params.actor, conv)) {
+        throw makeHttpError(403, 'FORBIDDEN', 'You do not have access to this conversation.');
+      }
+      const messages = await repo.listFeroMessages(conv.id, 100);
+      const summary = await generateFeroEscalationSummary({
+        messages,
+        customReason: params.reason,
+        aiCall: params.aiCall
+      });
+      const openTickets = await repo.findOpenTicketsForCustomer(
+        params.actor.userId || conv.userId || null,
+        params.actor.email || conv.requesterEmail || null
+      );
+      return {
+        summary,
+        existingOpenTickets: openTickets.map((t) => ({
+          id: t.id,
+          ticketNumber: t.ticketNumber,
+          subject: t.subject,
+          status: t.status,
+          updatedAt: t.updatedAt
+        }))
+      };
+    },
+
+    async escalateFeroConversation(params: {
+      conversationId: string;
+      actor: { kind: 'customer' | 'guest'; userId?: string; email: string; displayName: string; emailVerified?: boolean; guestTokenHash?: string };
+      consentConfirmed: boolean;
+      reason?: string;
+      emailOptIn?: boolean;
+      continueExistingTicketId?: string | null;
+      overrideSubject?: string;
+      overrideCategorySlug?: string;
+      aiCall?: FeroAiChatFn;
+    }): Promise<{
+      ticket: SupportTicket;
+      escalation: FeroEscalationRecord;
+      conversation: FeroSupportConversation;
+      guestAccessToken?: string;
+      continuedExisting: boolean;
+    }> {
+      if (!params.consentConfirmed) {
+        throw makeHttpError(
+          400,
+          'CONSENT_REQUIRED',
+          'Please confirm consent before sharing your FERO conversation summary with human support.'
+        );
+      }
+
+      const conv = await repo.getFeroConversationById(params.conversationId);
+      if (!conv) throw makeHttpError(404, 'CONVERSATION_NOT_FOUND', 'FERO conversation not found.');
+      if (!canActorAccessFeroConversation(params.actor, conv)) {
+        throw makeHttpError(403, 'FORBIDDEN', 'You do not have access to escalate this conversation.');
+      }
+
+      const email = normalizeEmail(params.actor.email || conv.requesterEmail || '');
+      if (!isValidEmail(email)) {
+        throw makeHttpError(400, 'INVALID_EMAIL', 'Please provide a valid email address so support can respond.');
+      }
+
+      const messages = await repo.listFeroMessages(conv.id, 100);
+      const summary = await generateFeroEscalationSummary({
+        messages,
+        customReason: params.reason,
+        aiCall: params.aiCall
+      });
+      const nowIso = new Date().toISOString();
+      const summaryTextBlock = [
+        `[FERO AI Escalation Summary]`,
+        `Reason: ${summary.escalationReason}`,
+        ``,
+        `Customer problem:`,
+        summary.customerProblem,
+        ``,
+        `FERO AI understanding:`,
+        summary.aiUnderstanding,
+        ``,
+        `Troubleshooting steps attempted:`,
+        ...summary.stepsAttempted.map((s) => `- ${s}`),
+        ``,
+        `Results: ${summary.stepResults}`,
+        `Error / device details: ${summary.errorDetails}`
+      ].join('\n');
+
+      // Resolve customer's email opt-in preference honestly
+      let resolvedEmailOptIn = Boolean(params.emailOptIn);
+      if (params.actor.userId && params.emailOptIn === undefined) {
+        const prefs = await repo.getCustomerPreferences(params.actor.userId).catch(() => null);
+        if (prefs) resolvedEmailOptIn = prefs.emailOptIn;
+      }
+
+      let ticket: SupportTicket;
+      let guestAccessToken: string | undefined;
+      let continuedExisting = false;
+
+      if (params.continueExistingTicketId) {
+        const existing = await repo.getTicketById(params.continueExistingTicketId);
+        if (!existing) throw makeHttpError(404, 'TICKET_NOT_FOUND', 'Selected existing ticket was not found.');
+        const supportActor: SupportActor = {
+          kind: params.actor.kind,
+          userId: params.actor.userId,
+          email,
+          displayName: params.actor.displayName,
+          emailVerified: params.actor.emailVerified
+        };
+        if (!canActorAccessTicket(supportActor, existing)) {
+          throw makeHttpError(403, 'FORBIDDEN', 'You do not have permission to update that ticket.');
+        }
+        continuedExisting = true;
+        ticket =
+          (await repo.updateTicket(existing.id, {
+            feroConversationId: conv.id,
+            escalationSummary: summaryTextBlock.slice(0, 4000),
+            escalationReason: summary.escalationReason,
+            escalatedAt: nowIso,
+            status: existing.status === 'resolved' || existing.status === 'closed' ? 'open' : existing.status,
+            lastMessageAt: nowIso,
+            lastMessagePreview: `FERO escalation added: ${summary.customerProblem.slice(0, 140)}`,
+            unreadByAdmin: true
+          })) || existing;
+      } else {
+        const settings = await repo.getSettings();
+        const categories = await repo.listCategories(true);
+        const requestedCat = (params.overrideCategorySlug || summary.suggestedCategorySlug || 'general').toLowerCase();
+        const cat = categories.find((c) => c.slug === requestedCat);
+        const categorySlug = cat ? cat.slug : 'general';
+        const priority: SupportTicketPriority =
+          cat?.defaultPriority === 'critical' || cat?.defaultPriority === 'urgent'
+            ? cat.defaultPriority
+            : 'high';
+        const nowMs = Date.now();
+        const subject = String(params.overrideSubject || summary.suggestedSubject || 'FERO AI Support Escalation')
+          .trim()
+          .slice(0, 200);
+
+        ticket = await repo.createTicket({
+          userId: params.actor.userId || null,
+          requesterEmail: email,
+          requesterName: String(params.actor.displayName || conv.requesterName || email.split('@')[0]).trim().slice(0, 120),
+          requesterVerified: Boolean(params.actor.emailVerified || params.actor.userId),
+          subject,
+          categorySlug,
+          status: 'open',
+          priority,
+          riskLevel: priority === 'critical' ? 'critical' : priority === 'urgent' ? 'high' : 'medium',
+          source: 'fero_ai_escalation',
+          assigneeEmail: cat?.defaultAssigneeEmail || null,
+          assigneeName: cat?.defaultAssigneeEmail ? cat.defaultAssigneeEmail.split('@')[0] : null,
+          tags: ['fero-escalation'],
+          emailSubjectNormalized: normalizeEmailSubject(subject),
+          slaFirstResponseDue: new Date(nowMs + (settings.slaFirstResponseMinutes[priority] || 180) * 60_000).toISOString(),
+          slaResolutionDue: new Date(nowMs + (settings.slaResolutionMinutes[priority] || 1440) * 60_000).toISOString(),
+          reopenedCount: 0,
+          lastMessagePreview: summary.customerProblem.slice(0, 180),
+          lastMessageAt: nowIso,
+          lastCustomerReplyAt: nowIso,
+          unreadByAdmin: true,
+          unreadByCustomer: false,
+          emailOptIn: resolvedEmailOptIn,
+          feroConversationId: conv.id,
+          escalationSummary: summaryTextBlock.slice(0, 4000),
+          escalationReason: summary.escalationReason,
+          escalatedAt: nowIso
+        });
+
+        if (!params.actor.userId) {
+          guestAccessToken = generateOpaqueToken(32);
+          await repo.createGuestToken({
+            ticketId: ticket.id,
+            email,
+            tokenHash: hashTokenSha256(guestAccessToken),
+            expiresAt: new Date(nowMs + 30 * 86_400_000).toISOString()
+          });
+        }
+      }
+
+      // Post the structured AI handoff summary clearly marked as senderType: 'fero_ai'
+      await repo.addMessage({
+        ticketId: ticket.id,
+        senderType: 'fero_ai',
+        senderName: 'FERO AI Assistant (Escalation Summary)',
+        senderEmail: 'fero-ai@ultraplus',
+        bodyText: summaryTextBlock,
+        visibility: 'public',
+        channel: 'system',
+        deliveryStatus: 'stored'
+      });
+
+      const escalation = await repo.createFeroEscalation({
+        conversationId: conv.id,
+        ticketId: ticket.id,
+        userId: params.actor.userId || null,
+        requesterEmail: email,
+        customerProblem: summary.customerProblem,
+        aiUnderstanding: summary.aiUnderstanding,
+        stepsAttempted: summary.stepsAttempted,
+        stepResults: summary.stepResults,
+        errorDetails: summary.errorDetails,
+        conversationContext: summary.conversationContext,
+        escalationReason: summary.escalationReason,
+        consentGivenAt: nowIso
+      });
+
+      const updatedConv =
+        (await repo.updateFeroConversation(conv.id, {
+          status: 'escalated',
+          outcome: `Escalated to ${ticket.ticketNumber}`,
+          escalatedTicketId: ticket.id,
+          requesterEmail: email,
+          requesterName: params.actor.displayName || conv.requesterName || null,
+          endedAt: nowIso
+        })) || conv;
+
+      await repo.addEvent({
+        ticketId: ticket.id,
+        eventType: 'fero_escalated',
+        actorUserId: params.actor.userId || null,
+        actorEmail: email,
+        actorRole: params.actor.kind,
+        summary: continuedExisting
+          ? `FERO AI conversation escalated into existing ticket ${ticket.ticketNumber}`
+          : `Ticket created via FERO AI Escalation (${ticket.ticketNumber})`
+      });
+
+      await repo.createNotification({
+        recipientEmail: getSupportGmailAddress(),
+        recipientRole: 'admin',
+        ticketId: ticket.id,
+        ticketNumber: ticket.ticketNumber,
+        type: 'fero_escalation',
+        title: `FERO escalation: ${ticket.ticketNumber}`,
+        body: `${summary.escalationReason}: ${summary.customerProblem.slice(0, 140)}`,
+        dedupeKey: `fero_escalation:${escalation.id}`
+      });
+
+      return {
+        ticket,
+        escalation,
+        conversation: updatedConv,
+        guestAccessToken,
+        continuedExisting
+      };
     },
 
     async exportTicketsCsv(rangeDays = 90): Promise<string> {

@@ -56,8 +56,39 @@ export const SUPPORT_PRIORITY_LABELS: Record<SupportTicketPriority, string> = {
 export const SUPPORT_RISK_LEVELS = ['low', 'medium', 'high', 'critical'] as const;
 export type SupportRiskLevel = (typeof SUPPORT_RISK_LEVELS)[number];
 
-export const SUPPORT_SOURCES = ['contact_form', 'support_centre', 'email', 'dmca_form', 'admin_created'] as const;
+export const SUPPORT_SOURCES = [
+  'contact_form',
+  'support_centre',
+  'email',
+  'dmca_form',
+  'admin_created',
+  'fero_ai_escalation'
+] as const;
 export type SupportTicketSource = (typeof SUPPORT_SOURCES)[number];
+
+export const SUPPORT_SOURCE_LABELS: Record<SupportTicketSource, string> = {
+  contact_form: 'Contact Form',
+  support_centre: 'Human Support Form',
+  email: 'Email',
+  dmca_form: 'DMCA Notice',
+  admin_created: 'Admin Created',
+  fero_ai_escalation: 'FERO AI Escalation'
+};
+
+// Consistent 4-bucket status grouping layered cleanly over the 8-status DB lifecycle
+export const SUPPORT_STATUS_GROUPS = {
+  open_group: ['new', 'open', 'in_progress', 'escalated'] as SupportTicketStatus[],
+  pending_group: ['waiting_customer', 'waiting_internal'] as SupportTicketStatus[],
+  resolved: ['resolved'] as SupportTicketStatus[],
+  closed: ['closed'] as SupportTicketStatus[]
+} as const;
+
+export function getCanonicalStatusGroup(status: SupportTicketStatus): 'Open' | 'Pending' | 'Resolved' | 'Closed' {
+  if (status === 'resolved') return 'Resolved';
+  if (status === 'closed') return 'Closed';
+  if (status === 'waiting_customer' || status === 'waiting_internal') return 'Pending';
+  return 'Open';
+}
 
 export interface SupportCategory {
   id: string;
@@ -80,12 +111,14 @@ export const DEFAULT_SUPPORT_CATEGORIES: Array<{
   defaultPriority: SupportTicketPriority;
   sortOrder: number;
 }> = [
-  { slug: 'account_login', name: 'Account & Login', description: 'Sign-in issues, password resets, profiles, and email verification.', defaultPriority: 'normal', sortOrder: 10 },
+  { slug: 'account_login', name: 'Account & Authentication', description: 'Sign-in issues, password resets, email verification, and account access.', defaultPriority: 'normal', sortOrder: 10 },
   { slug: 'playback_streaming', name: 'Playback & Streaming', description: 'Video buffering, audio sync, subtitles, or player errors.', defaultPriority: 'high', sortOrder: 20 },
-  { slug: 'watch_party', name: 'Watch Party', description: 'Room sync, playback providers, invites, chat, and audio issues.', defaultPriority: 'normal', sortOrder: 30 },
-  { slug: 'community_social', name: 'Community & Social', description: 'Posts, communities, messaging, collections, and events.', defaultPriority: 'normal', sortOrder: 40 },
-  { slug: 'bug_report', name: 'Bug Report', description: 'Unexpected errors, crashes, or broken interface controls.', defaultPriority: 'high', sortOrder: 50 },
-  { slug: 'feature_request', name: 'Feature Request', description: 'Suggestions for new features or platform improvements.', defaultPriority: 'low', sortOrder: 60 },
+  { slug: 'bug_report', name: 'Technical Problems', description: 'Unexpected errors, crashes, or broken interface controls.', defaultPriority: 'high', sortOrder: 30 },
+  { slug: 'profiles_personalization', name: 'Profiles & Personalization', description: 'Profiles, Kids Mode, recommendations, My List, Favorites, and Watch History.', defaultPriority: 'normal', sortOrder: 35 },
+  { slug: 'community_watch_party', name: 'Community & Watch Party', description: 'Posts, communities, messaging, Watch Party rooms, invites, and sync.', defaultPriority: 'normal', sortOrder: 40 },
+  { slug: 'watch_party', name: 'Watch Party', description: 'Room sync, playback providers, invites, chat, and audio issues.', defaultPriority: 'normal', sortOrder: 42 },
+  { slug: 'community_social', name: 'Community & Social', description: 'Posts, communities, messaging, collections, and events.', defaultPriority: 'normal', sortOrder: 44 },
+  { slug: 'feature_request', name: 'Feature Requests', description: 'Suggestions for new features or platform improvements.', defaultPriority: 'low', sortOrder: 60 },
   { slug: 'billing_subscriptions', name: 'Billing & Support Contributions', description: 'Voluntary support contributions, receipts, or billing questions.', defaultPriority: 'normal', sortOrder: 70 },
   { slug: 'moderation_appeal', name: 'Moderation & Appeals', description: 'Content removals, warnings, or account restriction appeals.', defaultPriority: 'normal', sortOrder: 80 },
   { slug: 'safety_abuse', name: 'Safety & Abuse', description: 'Harassment, impersonation, spam, or unsafe content reports.', defaultPriority: 'urgent', sortOrder: 90 },
@@ -94,12 +127,12 @@ export const DEFAULT_SUPPORT_CATEGORIES: Array<{
   { slug: 'security', name: 'Security', description: 'Vulnerability reports, account compromise, or suspicious access.', defaultPriority: 'critical', sortOrder: 120 },
   { slug: 'press_partnerships', name: 'Press & Partnerships', description: 'Media inquiries, collaborations, and creator partnerships.', defaultPriority: 'low', sortOrder: 130 },
   { slug: 'legal_compliance', name: 'Legal & Compliance', description: 'Legal correspondence, regulatory notices, and law enforcement.', defaultPriority: 'critical', sortOrder: 140 },
-  { slug: 'general', name: 'General Question', description: 'Questions that do not fit another support category.', defaultPriority: 'normal', sortOrder: 150 }
+  { slug: 'general', name: 'Other / General Question', description: 'Questions that do not fit another support category.', defaultPriority: 'normal', sortOrder: 150 }
 ];
 
 export type SupportMessageVisibility = 'public' | 'internal';
 export type SupportMessageChannel = 'web' | 'email' | 'system';
-export type SupportSenderType = 'customer' | 'admin' | 'system';
+export type SupportSenderType = 'customer' | 'admin' | 'system' | 'fero_ai';
 export type SupportDeliveryStatus = 'stored' | 'pending_email' | 'sent' | 'failed' | 'received';
 
 export interface SupportAttachment {
@@ -156,6 +189,11 @@ export interface SupportTicket {
   lastAdminReplyAt?: string | null;
   unreadByAdmin: boolean;
   unreadByCustomer: boolean;
+  emailOptIn?: boolean;
+  feroConversationId?: string | null;
+  escalationSummary?: string | null;
+  escalationReason?: string | null;
+  escalatedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -427,6 +465,120 @@ export interface SupportTicketDetailResult {
   events: SupportTicketEvent[];
   links: SupportTicketLink[];
   customer?: SupportCustomerProfile | null;
+  escalation?: FeroEscalationRecord | null;
+}
+
+// ---------------------------------------------------------------------------
+// FERO AI Support Ecosystem Types
+// ---------------------------------------------------------------------------
+export type FeroConversationStatus = 'active' | 'ended' | 'escalated';
+export type FeroConfidenceLevel = 'verified' | 'likely' | 'troubleshooting' | 'unknown';
+export type FeroMessageSenderType = 'customer' | 'fero_ai' | 'system';
+
+export interface FeroSuggestedQuestion {
+  id: string;
+  label: string;
+  prompt: string;
+  category: string;
+}
+
+export interface FeroSupportConversation {
+  id: string;
+  userId?: string | null;
+  guestTokenHash?: string | null;
+  requesterEmail?: string | null;
+  requesterName?: string | null;
+  title: string;
+  status: FeroConversationStatus;
+  outcome?: string | null;
+  escalatedTicketId?: string | null;
+  lastMessagePreview?: string | null;
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+  endedAt?: string | null;
+}
+
+export interface FeroSupportMessage {
+  id: string;
+  conversationId: string;
+  senderType: FeroMessageSenderType;
+  content: string;
+  metadata?: {
+    confidence?: FeroConfidenceLevel;
+    suggestEscalation?: boolean;
+    escalationReason?: string | null;
+    detectedFrustration?: boolean;
+    modelProvider?: 'gemini' | 'fallback';
+    statusVerified?: boolean;
+    [key: string]: unknown;
+  };
+  createdAt: string;
+}
+
+export interface FeroEscalationSummary {
+  customerProblem: string;
+  aiUnderstanding: string;
+  stepsAttempted: string[];
+  stepResults: string;
+  errorDetails: string;
+  conversationContext: string;
+  escalationReason: string;
+  suggestedCategorySlug: string;
+  suggestedSubject: string;
+}
+
+export interface FeroEscalationRecord {
+  id: string;
+  conversationId: string;
+  ticketId: string;
+  userId?: string | null;
+  requesterEmail: string;
+  customerProblem: string;
+  aiUnderstanding: string;
+  stepsAttempted: string[];
+  stepResults?: string | null;
+  errorDetails?: string | null;
+  conversationContext: string;
+  escalationReason: string;
+  consentGivenAt: string;
+  createdAt: string;
+}
+
+export interface SupportCustomerPreferences {
+  id?: string;
+  userId: string;
+  email: string;
+  emailOptIn: boolean;
+  notifyTicketCreated: boolean;
+  notifyHumanReply: boolean;
+  notifyStatusChange: boolean;
+  updatedAt: string;
+}
+
+export interface FeroStatusInfo {
+  available: boolean;
+  provider: 'gemini';
+  model: string;
+  reason?: string;
+  suggestedQuestions: FeroSuggestedQuestion[];
+}
+
+export interface FeroConversationDetailResult {
+  conversation: FeroSupportConversation;
+  messages: FeroSupportMessage[];
+  linkedTicket?: SupportTicket | null;
+}
+
+export interface FeroEscalationPreviewResult {
+  summary: FeroEscalationSummary;
+  existingOpenTickets: Array<{
+    id: string;
+    ticketNumber: string;
+    subject: string;
+    status: SupportTicketStatus;
+    updatedAt: string;
+  }>;
 }
 
 export const DEFAULT_SUPPORT_SETTINGS: SupportSettings = {

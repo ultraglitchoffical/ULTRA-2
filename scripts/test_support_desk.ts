@@ -6,7 +6,9 @@ import express from 'express';
 import http from 'node:http';
 import {
   buildRfc2822RawEmail,
+  consumeGmailOAuthLaunchTicket,
   consumeGmailOAuthState,
+  createGmailOAuthLaunchTicket,
   createGmailOAuthStart,
   parseGmailApiMessage,
   syncGmailInbox
@@ -243,21 +245,28 @@ async function run() {
     assert.equal(escapeCsvCell('=HYPERLINK("http://evil")'), `"'=HYPERLINK(""http://evil"")"`);
   });
 
-  // 11. Gmail OAuth disconnected honesty & CSRF state nonce binding
-  await test('Gmail OAuth fails honestly when unconfigured and enforces single-use CSRF nonce', async () => {
+  // 11. Gmail OAuth disconnected honesty & HMAC-signed CSRF state + launch ticket binding
+  await test('Gmail OAuth fails honestly when unconfigured and enforces HMAC-signed CSRF state & launch ticket', async () => {
     await assert.rejects(() => syncGmailInbox(repo, 'manual'), (err: any) => err.code === 'GMAIL_NOT_CONNECTED');
     assert.throws(() => createGmailOAuthStart({ adminUserId: 'a', adminEmail: adminActor.email }));
 
+    process.env.SUPPORT_TOKEN_ENCRYPTION_KEY = 'test-oauth-signing-key-32-bytes-minimum-value';
     process.env.GMAIL_OAUTH_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
     process.env.GMAIL_OAUTH_CLIENT_SECRET = 'test-client-secret';
-    const start = createGmailOAuthStart({ adminUserId: adminActor.uid || 'admin-1', adminEmail: adminActor.email });
+    const start = createGmailOAuthStart({ adminUserId: adminActor.userId || 'admin-1', adminEmail: adminActor.email });
     assert.ok(start.authorizationUrl.includes('accounts.google.com'));
     assert.throws(() => consumeGmailOAuthState(start.state, 'wrong-cookie-nonce'));
+    assert.throws(() => consumeGmailOAuthState(`${start.state}tampered`, start.nonce));
 
-    const start2 = createGmailOAuthStart({ adminUserId: 'admin-1', adminEmail: adminActor.email });
-    const consumed = consumeGmailOAuthState(start2.state, start2.nonce);
+    const consumed = consumeGmailOAuthState(start.state, start.nonce);
     assert.equal(consumed.adminEmail, adminActor.email);
-    assert.throws(() => consumeGmailOAuthState(start2.state, start2.nonce)); // single-use
+    assert.equal(consumed.redirectUri, 'https://ultraplus.example.test/api/support/gmail/callback');
+
+    const ticket = createGmailOAuthLaunchTicket({ adminUserId: adminActor.userId || 'admin-1', adminEmail: adminActor.email });
+    assert.throws(() => consumeGmailOAuthLaunchTicket(`${ticket}x`));
+    const launch = consumeGmailOAuthLaunchTicket(ticket);
+    assert.ok(launch.authorizationUrl.startsWith('https://accounts.google.com/o/oauth2/v2/auth?'));
+    assert.ok(launch.nonce.length >= 20);
   });
 
   // 12. RFC header sanitization & MIME parsing / building
