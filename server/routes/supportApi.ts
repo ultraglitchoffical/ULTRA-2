@@ -20,7 +20,8 @@ import {
 import {
   GMAIL_OAUTH_NONCE_COOKIE,
   completeGmailOAuthCallback,
-  createGmailOAuthStart,
+  createGmailOAuthLaunchTicket,
+  consumeGmailOAuthLaunchTicket,
   disconnectGmailAccount,
   getGmailRedirectUri,
   getSupportGmailAddress,
@@ -662,15 +663,28 @@ setTimeout(function(){ window.close(); }, ${ok ? 900 : 4000});
     }
   });
 
+  // The launch URL is opened as a top-level popup so the nonce cookie is first-party.
+  // The short-lived signed ticket is created only after admin authentication.
+  router.get('/gmail/connect/launch', (req: Request, res: Response) => {
+    try {
+      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+      const launch = consumeGmailOAuthLaunchTicket(ticket);
+      res.setHeader(
+        'Set-Cookie',
+        `${GMAIL_OAUTH_NONCE_COOKIE}=${encodeURIComponent(launch.nonce)}; Path=${SUPPORT_GMAIL_CALLBACK_PATH}; Max-Age=600; HttpOnly; Secure; SameSite=Lax`
+      );
+      return res.redirect(302, launch.authorizationUrl);
+    } catch {
+      return res.status(400).type('text/plain').send('This Gmail connection link has expired. Close this window and try Connect Gmail again.');
+    }
+  });
+
   router.post('/gmail/connect/start', async (req: CommunityAuthenticatedRequest, res: Response) => {
     try {
       const user = req.communityUser!;
-      const start = createGmailOAuthStart({ adminUserId: user.uid, adminEmail: user.email });
-      res.setHeader(
-        'Set-Cookie',
-        `${GMAIL_OAUTH_NONCE_COOKIE}=${encodeURIComponent(start.nonce)}; Path=${SUPPORT_GMAIL_CALLBACK_PATH}; Max-Age=600; HttpOnly; Secure; SameSite=None`
-      );
-      return sendOk(res, { authorizationUrl: start.authorizationUrl, redirectUri: start.redirectUri });
+      const ticket = createGmailOAuthLaunchTicket({ adminUserId: user.uid, adminEmail: user.email });
+      const launchUrl = `${getCanonicalAppUrl()}/api/support/gmail/connect/launch?ticket=${encodeURIComponent(ticket)}`;
+      return sendOk(res, { launchUrl, redirectUri: getGmailRedirectUri() });
     } catch (err) {
       return sendErr(res, err);
     }
