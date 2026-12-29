@@ -58,15 +58,18 @@ export const SupportEmailView: React.FC<Props> = ({ onNotify }) => {
   }, []);
 
   const handleConnect = async () => {
+    // Open synchronously inside the click handler to avoid popup blocking.
+    const popup = window.open('about:blank', 'ultra_gmail_oauth', 'width=560,height=680');
+    if (!popup) {
+      onNotify('Popup was blocked by the browser. Please allow popups and try again.', 'error');
+      return;
+    }
     setConnecting(true);
     try {
-      const { authorizationUrl } = await supportApi.startGmailOAuth();
-      const popup = window.open(authorizationUrl, 'ultra_gmail_oauth', 'width=560,height=680');
-      if (!popup) {
-        setConnecting(false);
-        onNotify('Popup was blocked by the browser. Please allow popups and try again.', 'error');
-        return;
-      }
+      const { launchUrl } = await supportApi.startGmailOAuth();
+      // The popup visits the API launch endpoint as a top-level page. That
+      // endpoint sets the HttpOnly nonce cookie first-party, then redirects to Google.
+      popup.location.href = launchUrl;
       popupRef.current = popup;
       const poll = window.setInterval(() => {
         if (popup.closed) {
