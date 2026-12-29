@@ -36,7 +36,7 @@ export const GMAIL_OAUTH_SCOPES = [
 export const GMAIL_OAUTH_NONCE_COOKIE = 'ultra_gmail_oauth_nonce';
 
 interface PendingOAuthState {
-  nonce: string;
+  nonceHash: string;
   adminUserId: string;
   adminEmail: string;
   redirectUri: string;
@@ -44,32 +44,38 @@ interface PendingOAuthState {
 }
 
 const OAUTH_STATE_TTL_MS = 10 * 60_000;
-const MAX_PENDING_STATES = 200;
 
-// Persist pending CSRF states on globalThis so dev module reloads cannot break in-flight popups
-const globalRef = globalThis as typeof globalThis & {
-  __ultraGmailOAuthStates?: Map<string, PendingOAuthState>;
-};
-function getPendingStates(): Map<string, PendingOAuthState> {
-  if (!globalRef.__ultraGmailOAuthStates) {
-    globalRef.__ultraGmailOAuthStates = new Map<string, PendingOAuthState>();
-  }
-  return globalRef.__ultraGmailOAuthStates;
+// OAuth state is self-contained and HMAC-signed so the callback can be handled by
+// any Cloud Run instance. Never rely on per-instance memory for a security token.
+function getOAuthStateSigningKey(): string {
+  const key = (process.env.SUPPORT_TOKEN_ENCRYPTION_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!key) throw new Error('OAUTH_STATE_SIGNING_KEY_NOT_CONFIGURED');
+  return key;
 }
 
-function pruneExpiredStates(): void {
-  const map = getPendingStates();
-  const now = Date.now();
-  for (const [k, v] of map.entries()) {
-    if (now - v.createdAtMs > OAUTH_STATE_TTL_MS) {
-      map.delete(k);
-    }
+function encodeOAuthState(pending: PendingOAuthState): string {
+  const payload = Buffer.from(JSON.stringify(pending), 'utf8').toString('base64url');
+  const signature = crypto.createHmac('sha256', getOAuthStateSigningKey()).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function decodeOAuthState(state: string): PendingOAuthState {
+  const [payload, signature, extra] = String(state || '').split('.');
+  if (!payload || !signature || extra) throw new Error('INVALID_OR_EXPIRED_OAUTH_STATE');
+  const expected = crypto.createHmac('sha256', getOAuthStateSigningKey()).update(payload).digest('base64url');
+  if (!timingSafeEqualStr(expected, signature)) throw new Error('INVALID_OR_EXPIRED_OAUTH_STATE');
+  let pending: PendingOAuthState;
+  try {
+    pending = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as PendingOAuthState;
+  } catch {
+    throw new Error('INVALID_OR_EXPIRED_OAUTH_STATE');
   }
-  while (map.size > MAX_PENDING_STATES) {
-    const oldest = map.keys().next().value;
-    if (!oldest) break;
-    map.delete(oldest);
+  if (!pending || typeof pending.nonceHash !== 'string' || typeof pending.createdAtMs !== 'number' ||
+      typeof pending.redirectUri !== 'string' || Date.now() - pending.createdAtMs > OAUTH_STATE_TTL_MS ||
+      pending.createdAtMs > Date.now() + 30_000) {
+    throw new Error('INVALID_OR_EXPIRED_OAUTH_STATE');
   }
+  return pending;
 }
 
 export function getSupportGmailAddress(): string {
@@ -141,13 +147,10 @@ export function createGmailOAuthStart(params: {
     throw err;
   }
 
-  pruneExpiredStates();
-  const state = generateOpaqueToken(24);
   const nonce = generateOpaqueToken(24);
   const redirectUri = `${appUrl}${SUPPORT_GMAIL_CALLBACK_PATH}`;
-
-  getPendingStates().set(state, {
-    nonce,
+  const state = encodeOAuthState({
+    nonceHash: crypto.createHash('sha256').update(nonce).digest('hex'),
     adminUserId: params.adminUserId,
     adminEmail: normalizeEmail(params.adminEmail),
     redirectUri,
@@ -179,21 +182,20 @@ export function consumeGmailOAuthState(
   state: string,
   cookieNonce: string | undefined
 ): PendingOAuthState {
-  pruneExpiredStates();
-  const map = getPendingStates();
-  if (!state || !map.has(state)) {
-    throw new Error('INVALID_OR_EXPIRED_OAUTH_STATE');
-  }
-  const pending = map.get(state)!;
-  map.delete(state); // Always single-use
-
-  if (!cookieNonce || !timingSafeEqualStr(pending.nonce, cookieNonce)) {
+  const pending = decodeOAuthState(state);
+  const actualNonceHash = cookieNonce
+    ? crypto.createHash('sha256').update(cookieNonce).digest('hex')
+    : '';
+  if (!cookieNonce || !timingSafeEqualStr(pending.nonceHash, actualNonceHash)) {
     throw new Error('OAUTH_STATE_NONCE_MISMATCH');
   }
-  if (Date.now() - pending.createdAtMs > OAUTH_STATE_TTL_MS) {
-    throw new Error('INVALID_OR_EXPIRED_OAUTH_STATE');
-  }
-  return pending;
+  return {
+    nonceHash: pending.nonceHash,
+    adminUserId: pending.adminUserId,
+    adminEmail: pending.adminEmail,
+    redirectUri: pending.redirectUri,
+    createdAtMs: pending.createdAtMs
+  };
 }
 
 interface GoogleTokenResponse {
