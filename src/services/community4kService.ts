@@ -324,6 +324,7 @@ export const community4kService = {
     query?: string;
     genreId?: number;
     year?: number;
+    region?: 'all' | 'hollywood' | 'international';
     sortBy?: string;
     hideReported?: boolean;
     hideSeen?: boolean;
@@ -333,6 +334,7 @@ export const community4kService = {
     if (params.query?.trim()) qs.set('query', params.query.trim());
     if (params.genreId) qs.set('genreId', String(params.genreId));
     if (params.year) qs.set('year', String(params.year));
+    if (params.region) qs.set('region', params.region);
     if (params.sortBy) qs.set('sortBy', params.sortBy);
     if (params.hideReported) qs.set('hideReported', 'true');
     if (params.hideSeen) qs.set('hideSeen', 'true');
@@ -375,6 +377,7 @@ export const community4kService = {
     clientExcludedIds?: number[];
     genreId?: number;
     year?: number;
+    region?: 'all' | 'hollywood' | 'international';
     preferAi?: boolean;
   }): Promise<WatchTestNextResponse> {
     const mergedClientExcluded = Array.from(

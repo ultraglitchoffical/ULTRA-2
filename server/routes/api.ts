@@ -18,6 +18,17 @@ import { serverCache } from '../cache/memoryCache';
 import { serverAutoDiagnostics } from '../services/autoDiagnostics';
 import { serverAutoUpdater } from '../services/autoUpdater';
 import { personalizationService } from '../services/personalizationService';
+import {
+  synthesizeOnboardingProfile,
+  synthesizeTasteInsights,
+  rerankVerifiedCandidates,
+  checkPersonalizationRateLimit,
+  RECOMBEE_PAUSED
+} from '../services/tasteIntelligenceService';
+import {
+  optionalCommunityUser,
+  CommunityAuthenticatedRequest
+} from '../middleware/authTokenVerifier';
 import { adminMessageStore } from '../services/adminMessageStore';
 import { sessionStore } from '../services/sessionStore';
 import { legalStore } from '../services/legalStore';
@@ -1219,104 +1230,248 @@ apiRouter.patch('/user/personalization', (req: Request, res: Response) => {
   return sendSuccess(res, updated);
 });
 
-apiRouter.post('/user/personalization/reset', (req: Request, res: Response) => {
-  const { profileId } = req.body;
+apiRouter.post('/user/personalization/reset', optionalCommunityUser, (req: Request, res: Response) => {
+  const { profileId } = req.body || {};
+  const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
   userStore.resetRecommendations(profileId);
-  personalizationService.resetLearnedMemory(profileId || 'default');
-  return sendSuccess(res, { reset: true });
+  personalizationService.resetLearnedMemory(scopeKey);
+  return sendSuccess(res, { reset: true, recombeePaused: RECOMBEE_PAUSED });
 });
 
 // -------------------------------------------------------------
-// PERSONALIZATION 2.0 AI-DRIVEN INTELLIGENCE ROUTES
+// PERSONALISATION ENGINE V2 ROUTES (user:profile scoped, Recombee paused)
 // -------------------------------------------------------------
 
-apiRouter.get('/personalization/memory', (req: Request, res: Response) => {
-  const profileId = (req.query.profileId as string) || 'default';
-  const memory = personalizationService.getMemory(profileId);
+const VALID_FEEDBACK_ACTIONS = new Set([
+  'like',
+  'dislike',
+  'not_interested',
+  'more_like_this',
+  'less_like_this'
+]);
+
+function sanitizeProfileId(raw: unknown): string {
+  const str = String(raw || 'default').trim();
+  const cleaned = str.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return cleaned || 'default';
+}
+
+function resolvePersonalizationScope(req: CommunityAuthenticatedRequest, rawProfileId?: unknown): string {
+  const safeProfileId = sanitizeProfileId(rawProfileId);
+  if (req.communityUser?.uid) {
+    const safeUid = req.communityUser.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    return `user:${safeUid}:${safeProfileId}`;
+  }
+  return `guest:${safeProfileId}`;
+}
+
+apiRouter.get('/personalization/memory', optionalCommunityUser, (req: Request, res: Response) => {
+  const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, req.query.profileId);
+  const memory = personalizationService.getMemory(scopeKey);
   return sendSuccess(res, memory);
 });
 
-apiRouter.put('/personalization/memory', (req: Request, res: Response) => {
-  const profileId = (req.query.profileId as string) || 'default';
-  const { memory } = req.body;
-  if (!memory) return sendError(res, 400, 'INVALID_MEMORY', 'Memory object is required.');
-  personalizationService.setMemory(profileId, memory);
+apiRouter.put('/personalization/memory', optionalCommunityUser, (req: Request, res: Response) => {
+  const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, req.query.profileId || req.body?.profileId);
+  const { memory } = req.body || {};
+  if (!memory || typeof memory !== 'object') {
+    return sendError(res, 400, 'INVALID_MEMORY', 'Memory object is required.');
+  }
+  personalizationService.setMemory(scopeKey, memory);
   return sendSuccess(res, { synced: true });
 });
 
-apiRouter.post('/personalization/event', async (req: Request, res: Response) => {
+apiRouter.post('/personalization/event', optionalCommunityUser, async (req: Request, res: Response) => {
   try {
-    const { event } = req.body;
-    if (!event || !event.type) {
+    const { event } = req.body || {};
+    if (!event || typeof event.type !== 'string') {
       return sendError(res, 400, 'INVALID_EVENT', 'Event payload with type is required.');
     }
-    const result = await personalizationService.processEvent(event);
+    const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, event.profileId);
+    if (!checkPersonalizationRateLimit(`evt:${scopeKey}`, 30)) {
+      return sendError(res, 429, 'RATE_LIMITED', 'Too many updates. Please try again shortly.');
+    }
+    const result = await personalizationService.processEvent({ ...event, profileId: scopeKey });
     return sendSuccess(res, result);
   } catch (err: any) {
-    return sendError(res, 500, 'EVENT_PROCESS_ERROR', err.message);
+    return sendError(res, 500, 'EVENT_PROCESS_ERROR', 'Unable to update taste preferences right now.');
   }
 });
 
-apiRouter.post('/personalization/analyze-events', async (req: Request, res: Response) => {
+apiRouter.post('/personalization/analyze-events', optionalCommunityUser, async (req: Request, res: Response) => {
   try {
-    const { profileId = 'default', events } = req.body;
+    const { profileId = 'default', events } = req.body || {};
     if (!Array.isArray(events)) {
       return sendError(res, 400, 'INVALID_EVENTS', 'Events array is required.');
     }
-    const updatedMemory = await personalizationService.processBatchedEvents(profileId, events);
+    const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
+    if (!checkPersonalizationRateLimit(`batch:${scopeKey}`, 10)) {
+      return sendError(res, 429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.');
+    }
+    const updatedMemory = await personalizationService.processBatchedEvents(scopeKey, events.slice(0, 20));
     return sendSuccess(res, updatedMemory);
   } catch (err: any) {
-    return sendError(res, 500, 'BATCH_PROCESS_ERROR', err.message);
+    return sendError(res, 500, 'BATCH_PROCESS_ERROR', 'Unable to analyze recent activity right now.');
   }
 });
 
-apiRouter.post('/personalization/explicit-statement', async (req: Request, res: Response) => {
+apiRouter.post('/personalization/explicit-statement', optionalCommunityUser, async (req: Request, res: Response) => {
   try {
-    const { profileId = 'default', statement } = req.body;
-    if (!statement || typeof statement !== 'string') {
-      return sendError(res, 400, 'INVALID_STATEMENT', 'Statement string is required.');
+    const { profileId = 'default', statement } = req.body || {};
+    if (!statement || typeof statement !== 'string' || statement.trim().length > 400) {
+      return sendError(res, 400, 'INVALID_STATEMENT', 'Statement string (max 400 chars) is required.');
     }
-    const result = await personalizationService.processExplicitStatement(profileId, statement.trim());
+    const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
+    if (!checkPersonalizationRateLimit(`exp:${scopeKey}`, 12)) {
+      return sendError(res, 429, 'RATE_LIMITED', 'Too many requests. Please wait a moment.');
+    }
+    const result = await personalizationService.processExplicitStatement(scopeKey, statement.trim());
     return sendSuccess(res, result);
   } catch (err: any) {
-    return sendError(res, 500, 'EXPLICIT_STATEMENT_ERROR', err.message);
+    return sendError(res, 500, 'EXPLICIT_STATEMENT_ERROR', 'Unable to save that preference right now.');
   }
 });
 
-apiRouter.post('/personalization/feedback', (req: Request, res: Response) => {
+apiRouter.post('/personalization/synthesize-onboarding', optionalCommunityUser, async (req: Request, res: Response) => {
   try {
-    const { profileId = 'default', outcome } = req.body;
+    const { profileId = 'default', preferences } = req.body || {};
+    if (!preferences || typeof preferences !== 'object') {
+      return sendError(res, 400, 'INVALID_PREFERENCES', 'Onboarding preferences object is required.');
+    }
+    const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
+    const synthesized = await synthesizeOnboardingProfile(scopeKey, preferences);
+    return sendSuccess(res, synthesized);
+  } catch {
+    return sendError(res, 500, 'SYNTHESIS_ERROR', 'Unable to build taste summary right now.');
+  }
+});
+
+apiRouter.post('/personalization/taste-insights', optionalCommunityUser, async (req: Request, res: Response) => {
+  try {
+    const { profileId = 'default', summary } = req.body || {};
+    if (!summary || typeof summary !== 'object') {
+      return sendError(res, 400, 'INVALID_SUMMARY', 'Taste summary object is required.');
+    }
+    const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
+    const insights = await synthesizeTasteInsights(scopeKey, summary);
+    return sendSuccess(res, insights);
+  } catch {
+    return sendError(res, 500, 'INSIGHTS_ERROR', 'Unable to refresh taste profile right now.');
+  }
+});
+
+apiRouter.post('/personalization/rerank-candidates', optionalCommunityUser, async (req: Request, res: Response) => {
+  try {
+    const { profileId = 'default', candidates, tasteSummary } = req.body || {};
+    if (!Array.isArray(candidates)) {
+      return sendError(res, 400, 'INVALID_CANDIDATES', 'Candidates array is required.');
+    }
+    const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
+    const hints = await rerankVerifiedCandidates(
+      scopeKey,
+      candidates.slice(0, 40),
+      tasteSummary && typeof tasteSummary === 'object' ? tasteSummary : {}
+    );
+    return sendSuccess(res, { hints, recombeePaused: RECOMBEE_PAUSED });
+  } catch {
+    return sendError(res, 500, 'RERANK_ERROR', 'Unable to update recommendation order right now.');
+  }
+});
+
+apiRouter.get('/personalization/feedback-item', optionalCommunityUser, (req: Request, res: Response) => {
+  const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, req.query.profileId);
+  const items = personalizationService.getExplicitFeedback(scopeKey);
+  return sendSuccess(res, items);
+});
+
+apiRouter.post('/personalization/feedback-item', optionalCommunityUser, (req: Request, res: Response) => {
+  const { profileId = 'default', item } = req.body || {};
+  if (
+    !item ||
+    typeof item.contentId !== 'number' ||
+    !Number.isFinite(item.contentId) ||
+    (item.type !== 'movie' && item.type !== 'tv') ||
+    !VALID_FEEDBACK_ACTIONS.has(item.action)
+  ) {
+    return sendError(res, 400, 'INVALID_FEEDBACK_ITEM', 'Valid feedback item with contentId, type, and action is required.');
+  }
+  const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
+  const updated = personalizationService.setExplicitFeedback(scopeKey, {
+    id: `fb_${item.type}_${item.contentId}`,
+    contentId: Math.round(item.contentId),
+    type: item.type,
+    title: String(item.title || '').slice(0, 120),
+    action: item.action,
+    genres: Array.isArray(item.genres) ? item.genres.slice(0, 10).map(Number).filter(Number.isInteger) : undefined,
+    originCountries: Array.isArray(item.originCountries)
+      ? item.originCountries.slice(0, 6).map((c: any) => String(c).toUpperCase().slice(0, 2))
+      : undefined,
+    originalLanguage: typeof item.originalLanguage === 'string' ? item.originalLanguage.toLowerCase().slice(0, 2) : undefined,
+    releaseYear: typeof item.releaseYear === 'number' && Number.isFinite(item.releaseYear) ? Math.round(item.releaseYear) : undefined,
+    updatedAt: new Date().toISOString()
+  });
+  return sendSuccess(res, updated);
+});
+
+apiRouter.delete('/personalization/feedback-item/:contentId', optionalCommunityUser, (req: Request, res: Response) => {
+  const contentId = parseInt(req.params.contentId, 10);
+  if (!Number.isFinite(contentId)) {
+    return sendError(res, 400, 'INVALID_CONTENT_ID', 'Valid contentId is required.');
+  }
+  const rawType = req.query.type;
+  if (rawType !== undefined && rawType !== 'movie' && rawType !== 'tv') {
+    return sendError(res, 400, 'INVALID_TYPE', 'type must be "movie" or "tv"');
+  }
+  const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, req.query.profileId);
+  const updated = personalizationService.removeExplicitFeedback(
+    scopeKey,
+    contentId,
+    rawType === 'movie' || rawType === 'tv' ? rawType : undefined
+  );
+  return sendSuccess(res, updated);
+});
+
+apiRouter.post('/personalization/feedback', optionalCommunityUser, (req: Request, res: Response) => {
+  try {
+    const { profileId = 'default', outcome } = req.body || {};
     if (!outcome || !outcome.action) {
       return sendError(res, 400, 'INVALID_OUTCOME', 'Outcome with action is required.');
     }
-    const updatedMemory = personalizationService.processRecommendationOutcome(profileId, outcome);
+    const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
+    const updatedMemory = personalizationService.processRecommendationOutcome(scopeKey, outcome);
     return sendSuccess(res, updatedMemory);
-  } catch (err: any) {
-    return sendError(res, 500, 'FEEDBACK_ERROR', err.message);
+  } catch {
+    return sendError(res, 500, 'FEEDBACK_ERROR', 'Unable to record feedback right now.');
   }
 });
 
-apiRouter.post('/personalization/explain', (req: Request, res: Response) => {
+apiRouter.post('/personalization/explain', optionalCommunityUser, (req: Request, res: Response) => {
   try {
-    const { profileId = 'default', item } = req.body;
-    if (!item) return sendError(res, 400, 'INVALID_ITEM', 'Content item is required.');
-    const memory = personalizationService.getMemory(profileId);
+    const { profileId = 'default', item } = req.body || {};
+    if (!item || typeof item !== 'object') {
+      return sendError(res, 400, 'INVALID_ITEM', 'Content item is required.');
+    }
+    const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, profileId);
+    const memory = personalizationService.getMemory(scopeKey);
     const explanation = personalizationService.explainRecommendation(item, memory);
     return sendSuccess(res, explanation);
-  } catch (err: any) {
-    return sendError(res, 500, 'EXPLAIN_ERROR', err.message);
+  } catch {
+    return sendError(res, 500, 'EXPLAIN_ERROR', 'Unable to load details right now.');
   }
 });
 
-apiRouter.post('/personalization/reset-learned', (req: Request, res: Response) => {
-  const profileId = (req.query.profileId as string) || req.body.profileId || 'default';
-  const reset = personalizationService.resetLearnedMemory(profileId);
+apiRouter.post('/personalization/reset-learned', optionalCommunityUser, (req: Request, res: Response) => {
+  const scopeKey = resolvePersonalizationScope(
+    req as CommunityAuthenticatedRequest,
+    (req.query.profileId as string) || req.body?.profileId
+  );
+  const reset = personalizationService.resetLearnedMemory(scopeKey);
   return sendSuccess(res, reset);
 });
 
-apiRouter.get('/personalization/audit-log', (req: Request, res: Response) => {
-  const profileId = (req.query.profileId as string) || 'default';
-  const logs = personalizationService.getAuditLogs(profileId);
+apiRouter.get('/personalization/audit-log', optionalCommunityUser, (req: Request, res: Response) => {
+  const scopeKey = resolvePersonalizationScope(req as CommunityAuthenticatedRequest, req.query.profileId);
+  const logs = personalizationService.getAuditLogs(scopeKey);
   return sendSuccess(res, logs);
 });
 

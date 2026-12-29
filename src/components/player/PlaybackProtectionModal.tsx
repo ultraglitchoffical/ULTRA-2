@@ -441,35 +441,43 @@ export const PlaybackProtectionModal: React.FC<PlaybackProtectionModalProps> = (
                       <thead className="bg-black/60 text-slate-400 border-b border-white/10 font-medium text-[11px]">
                         <tr>
                           <th className="p-2.5">Provider</th>
-                          <th className="p-2.5">Tier</th>
+                          <th className="p-2.5">Group</th>
                           <th className="p-2.5">Sandbox</th>
                           <th className="p-2.5">Protection Screen</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/10 text-slate-300 text-[11px]">
-                        {PLAYBACK_PROVIDERS.map((p) => {
-                          const eligible = isProviderProtectionScreenEligible(p.id);
-                          const isCurrent = normalizedProvider === p.id;
-                          return (
-                            <tr
-                              key={p.id}
-                              className={isCurrent ? 'bg-white/[0.06] font-semibold' : ''}
-                            >
-                              <td className="p-2.5 text-white">{p.name}</td>
-                              <td className="p-2.5 capitalize text-slate-400">{p.tier}</td>
-                              <td className="p-2.5 text-slate-300">
-                                {p.sandboxEnabled ? 'ON' : 'OFF'}
-                              </td>
-                              <td className="p-2.5">
-                                {eligible ? (
-                                  <span className="text-white font-semibold">Shown before playback</span>
-                                ) : (
-                                  <span className="text-slate-500">Excluded</span>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
+                        {[...PLAYBACK_PROVIDERS]
+                          .sort((a, b) => Number(b.sandboxEnabled) - Number(a.sandboxEnabled) || a.priority - b.priority)
+                          .map((p) => {
+                            const eligible = isProviderProtectionScreenEligible(p.id);
+                            const isCurrent = normalizedProvider === p.id;
+                            return (
+                              <tr
+                                key={p.id}
+                                className={isCurrent ? 'bg-white/[0.06] font-semibold' : ''}
+                              >
+                                <td className="p-2.5 text-white">{p.name}</td>
+                                <td className="p-2.5">
+                                  {p.sandboxEnabled ? (
+                                    <span className="text-emerald-400 font-medium">Ad-Free</span>
+                                  ) : (
+                                    <span className="text-amber-400 font-medium">Adblocker Required</span>
+                                  )}
+                                </td>
+                                <td className="p-2.5 text-slate-300">
+                                  {p.sandboxEnabled ? 'ON' : 'OFF'}
+                                </td>
+                                <td className="p-2.5">
+                                  {eligible ? (
+                                    <span className="text-white font-semibold">Shown before playback</span>
+                                  ) : (
+                                    <span className="text-slate-500">Excluded</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
                       </tbody>
                     </table>
                   </div>

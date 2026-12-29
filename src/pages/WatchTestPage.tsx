@@ -48,8 +48,15 @@ import {
   Community4kProvider,
   Community4kReportStatus,
   WatchTestPoolItem,
+  WatchTestRegion,
+  WatchTestRegionCounts,
   WatchTestSeenEntry
 } from '../types/community4k';
+import {
+  WATCH_TEST_REGION_OPTIONS,
+  getSavedWatchTestRegion,
+  saveWatchTestRegion
+} from '../utils/watchTestRegion';
 
 interface WatchTestPageProps {
   initialTmdbId?: number;
@@ -132,7 +139,10 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
   const [excludedSeenCount, setExcludedSeenCount] = useState(0);
   const [preferAi, setPreferAi] = useState(true);
 
-  // Filters for AI Random Queue
+  // Filters for AI Random Queue (persisted region defaults to 'all')
+  const [region, setRegion] = useState<WatchTestRegion>(() => getSavedWatchTestRegion());
+  const [queueRegionCounts, setQueueRegionCounts] = useState<WatchTestRegionCounts | null>(null);
+  const [poolRegionCounts, setPoolRegionCounts] = useState<WatchTestRegionCounts | null>(null);
   const [queueGenreId, setQueueGenreId] = useState<number | undefined>(undefined);
   const [queueYear, setQueueYear] = useState<number | undefined>(undefined);
   const [genres, setGenres] = useState<Community4kGenre[]>([]);
@@ -236,7 +246,8 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
   }, []);
 
   const loadNextRandomMovie = useCallback(
-    async (excludeId?: number) => {
+    async (excludeId?: number, regionOverride?: WatchTestRegion) => {
+      const effectiveRegion = regionOverride ?? region;
       setLoadingCurrent(true);
       try {
         let pickedMovie: WatchTestPoolItem | null = null;
@@ -252,6 +263,7 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
             clientExcludedIds: Array.from(localExcluded),
             genreId: queueGenreId,
             year: queueYear,
+            region: effectiveRegion,
             preferAi
           });
           lastRes = res;
@@ -303,6 +315,7 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
           setSampledPage(lastRes.sampledPage);
           setExcludedReportedCount(lastRes.excludedReportedCount);
           setExcludedSeenCount(Math.max(lastRes.excludedSeenCount, getLocalWatchTestSeenIds().length));
+          if (lastRes.regionCounts) setQueueRegionCounts(lastRes.regionCounts);
         }
         resetReportForm();
 
@@ -315,7 +328,19 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
         setLoadingCurrent(false);
       }
     },
-    [queueGenreId, queueYear, preferAi, showToast, activeAgePolicy]
+    [queueGenreId, queueYear, region, preferAi, showToast, activeAgePolicy]
+  );
+
+  const handleSelectRegion = useCallback(
+    (nextRegion: WatchTestRegion) => {
+      if (nextRegion === region) return;
+      saveWatchTestRegion(nextRegion);
+      setRegion(nextRegion);
+      setPoolPage(1);
+      setPoolPageInput('1');
+      void loadNextRandomMovie(currentMovie?.tmdbId, nextRegion);
+    },
+    [region, loadNextRandomMovie, currentMovie?.tmdbId]
   );
 
   const loadSpecificMovie = useCallback(
@@ -376,6 +401,7 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
         query: debouncedPoolQuery || undefined,
         genreId: poolGenreId,
         year: poolYear,
+        region,
         sortBy: poolSortBy,
         hideReported: hideReportedInBrowser,
         hideSeen: hideSeenInBrowser
@@ -392,6 +418,7 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
       setPoolItems(itemsWithLocal);
       setPoolTotalPages(Math.max(1, Math.min(500, res.totalPages || 1)));
       setExcludedReportedCount(res.reportedCount);
+      if (res.regionCounts) setPoolRegionCounts(res.regionCounts);
     } catch (err: any) {
       showToast(err?.message || 'Failed loading 10,000-movie browser.', 'error');
     } finally {
@@ -403,6 +430,7 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
     debouncedPoolQuery,
     poolGenreId,
     poolYear,
+    region,
     poolSortBy,
     hideReportedInBrowser,
     hideSeenInBrowser,
@@ -720,89 +748,164 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
           </div>
         </div>
 
-        {/* Queue Filters & Real Pool Counters */}
+        {/* Region Selector + Queue Filters & Real Pool Counters */}
         <div
           data-tv-zone="wt-queue-filters"
-          className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+          className={`rounded-xl border p-3.5 sm:p-4 space-y-3 ${
             isLight ? 'bg-neutral-50 border-black/10' : 'bg-[#0C0F16] border-white/10'
           }`}
         >
-          <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              value={queueGenreId ?? ''}
-              onChange={(e) => setQueueGenreId(e.target.value ? Number(e.target.value) : undefined)}
-              aria-label="Queue genre preference"
-              className={`px-2.5 py-1.5 rounded-lg border text-xs ${
-                isLight ? 'bg-white border-black/15 text-black' : 'bg-[#080A10] border-white/15 text-white'
+          {/* Regional Cinema Filter */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex flex-col gap-1 min-w-0">
+              <div
+                role="radiogroup"
+                aria-label="Filter movies by production region"
+                className={`inline-flex flex-wrap sm:flex-nowrap items-center gap-1 p-1 rounded-lg border w-full sm:w-auto ${
+                  isLight ? 'bg-white border-black/10' : 'bg-[#080A10] border-white/10'
+                }`}
+              >
+                {WATCH_TEST_REGION_OPTIONS.map((opt) => {
+                  const active = region === opt.value;
+                  const activeCounts = showPoolBrowser ? poolRegionCounts : queueRegionCounts;
+                  const countVal = activeCounts ? activeCounts[opt.value] : undefined;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={loadingCurrent}
+                      onClick={() => handleSelectRegion(opt.value)}
+                      title={opt.description}
+                      className={`flex-1 sm:flex-initial min-h-[38px] sm:min-h-[34px] px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 ${
+                        active
+                          ? isLight
+                            ? 'bg-black text-white focus-visible:ring-black'
+                            : 'bg-white text-black focus-visible:ring-white'
+                          : isLight
+                          ? 'text-neutral-700 hover:text-black hover:bg-black/5 focus-visible:ring-black'
+                          : 'text-slate-300 hover:text-white hover:bg-white/[0.06] focus-visible:ring-white'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {typeof countVal === 'number' && (
+                        <span
+                          className={`text-[11px] font-mono tabular-nums ${
+                            active ? (isLight ? 'text-white/75' : 'text-black/65') : 'opacity-65'
+                          }`}
+                        >
+                          ({countVal})
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className={`text-[11px] ${isLight ? 'text-neutral-600' : 'text-slate-400'}`}>
+                {WATCH_TEST_REGION_OPTIONS.find((o) => o.value === region)?.description}{' '}
+                <span className="opacity-80">Uses TMDB production-country metadata.</span>
+              </p>
+            </div>
+
+            <div
+              className={`text-xs flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums shrink-0 ${
+                isLight ? 'text-neutral-600' : 'text-slate-400'
               }`}
             >
-              <option value="">All Genres (Random Queue)</option>
-              {genres.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={queueYear ?? ''}
-              onChange={(e) => setQueueYear(e.target.value ? Number(e.target.value) : undefined)}
-              aria-label="Queue year preference"
-              className={`px-2.5 py-1.5 rounded-lg border text-xs ${
-                isLight ? 'bg-white border-black/15 text-black' : 'bg-[#080A10] border-white/15 text-white'
-              }`}
-            >
-              <option value="">2016–Present (Any Year)</option>
-              {YEAR_OPTIONS.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
-                </option>
-              ))}
-            </select>
-
-            <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none px-1">
-              <input
-                type="checkbox"
-                checked={preferAi}
-                onChange={(e) => setPreferAi(e.target.checked)}
-                className="w-3.5 h-3.5"
-              />
-              <span>AI + TMDB Random Selection</span>
-            </label>
-
-            <button
-              type="button"
-              onClick={() => {
-                const nextState = !showRestorationSearch;
-                setShowRestorationSearch(nextState);
-                if (nextState && !restorationResult && !restorationLoading) {
-                  void handleSearchRestorations();
-                }
-              }}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                showRestorationSearch
-                  ? isLight
-                    ? 'bg-black text-white border-black'
-                    : 'bg-white text-black border-white'
-                  : isLight
-                  ? 'border-black/15 hover:bg-black/5'
-                  : 'border-white/15 hover:bg-white/10'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>AI Search: Pre-2016 4K Restorations</span>
-            </button>
+              <span>
+                Region: <strong className={isLight ? 'text-black' : 'text-white'}>
+                  {WATCH_TEST_REGION_OPTIONS.find((o) => o.value === region)?.label}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>Reported: {excludedReportedCount}</span>
+              <span aria-hidden="true">·</span>
+              <span>Seen: {totalEffectiveSeen}</span>
+            </div>
           </div>
 
           <div
-            className={`text-xs flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums ${
-              isLight ? 'text-neutral-600' : 'text-slate-400'
+            className={`pt-2.5 border-t flex flex-wrap items-center justify-between gap-3 ${
+              isLight ? 'border-black/10' : 'border-white/10'
             }`}
           >
-            <span>2016–Present Only (unless AI 4K Restoration)</span>
-            <span>Max Pool: 10,000</span>
-            <span>Reported Excluded: {excludedReportedCount}</span>
-            <span>Seen Excluded: {totalEffectiveSeen}</span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                value={queueGenreId ?? ''}
+                onChange={(e) => setQueueGenreId(e.target.value ? Number(e.target.value) : undefined)}
+                aria-label="Queue genre preference"
+                className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-xs ${
+                  isLight ? 'bg-white border-black/15 text-black' : 'bg-[#080A10] border-white/15 text-white'
+                }`}
+              >
+                <option value="">All Genres (Random Queue)</option>
+                {genres.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={queueYear ?? ''}
+                onChange={(e) => setQueueYear(e.target.value ? Number(e.target.value) : undefined)}
+                aria-label="Queue year preference"
+                className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-xs ${
+                  isLight ? 'bg-white border-black/15 text-black' : 'bg-[#080A10] border-white/15 text-white'
+                }`}
+              >
+                <option value="">2016–Present (Any Year)</option>
+                {YEAR_OPTIONS.map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none px-1">
+                <input
+                  type="checkbox"
+                  checked={preferAi}
+                  onChange={(e) => setPreferAi(e.target.checked)}
+                  className="w-3.5 h-3.5"
+                />
+                <span>AI + TMDB Random Selection</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const nextState = !showRestorationSearch;
+                  setShowRestorationSearch(nextState);
+                  if (nextState && !restorationResult && !restorationLoading) {
+                    void handleSearchRestorations();
+                  }
+                }}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                  showRestorationSearch
+                    ? isLight
+                      ? 'bg-black text-white border-black'
+                      : 'bg-white text-black border-white'
+                    : isLight
+                    ? 'border-black/15 hover:bg-black/5'
+                    : 'border-white/15 hover:bg-white/10'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>AI Search: Pre-2016 4K Restorations</span>
+              </button>
+            </div>
+
+            <div
+              className={`text-[11px] flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums ${
+                isLight ? 'text-neutral-500' : 'text-slate-400'
+              }`}
+            >
+              <span>2016–Present Only (unless AI 4K Restoration)</span>
+              <span aria-hidden="true">·</span>
+              <span>Max Pool: 10,000</span>
+            </div>
           </div>
         </div>
 
@@ -1129,6 +1232,11 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
                     <p className={`text-[11px] tabular-nums ${isLight ? 'text-neutral-600' : 'text-slate-400'}`}>
                       {item.year || 'TBA'} · TMDB {item.rating ? item.rating.toFixed(1) : 'NR'}
                     </p>
+                    {item.regionLabel && (
+                      <p className={`text-[10px] truncate ${isLight ? 'text-neutral-500' : 'text-slate-400'}`}>
+                        {item.regionLabel}
+                      </p>
+                    )}
                     <p className="text-[10px] font-semibold">
                       {item.isReported
                         ? 'Already Reported'
@@ -1167,7 +1275,9 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
               onClick={() => {
                 setQueueGenreId(undefined);
                 setQueueYear(undefined);
-                void loadNextRandomMovie();
+                saveWatchTestRegion('all');
+                setRegion('all');
+                void loadNextRandomMovie(undefined, 'all');
               }}
               className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
                 isLight ? 'bg-black text-white' : 'bg-white text-black'
@@ -1358,6 +1468,12 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
                       <span>
                         {currentMovie.genres.slice(0, 3).map((g) => g.name).join(' / ') || 'Feature Film'}
                       </span>
+                      {currentMovie.regionLabel && (
+                        <>
+                          <span className="mx-1.5" aria-hidden="true">·</span>
+                          <span>{currentMovie.regionLabel}</span>
+                        </>
+                      )}
                       <span className="mx-1.5" aria-hidden="true">·</span>
                       <span>TMDB {currentMovie.rating ? currentMovie.rating.toFixed(1) : 'NR'}</span>
                       <span className="mx-1.5" aria-hidden="true">·</span>
@@ -1461,7 +1577,10 @@ export const WatchTestPage: React.FC<WatchTestPageProps> = ({
                       </div>
                       <div className="p-2">
                         <p className="text-[11px] font-semibold line-clamp-1">{q.title}</p>
-                        <p className="text-[10px] opacity-65 tabular-nums">{q.year || 'TBA'}</p>
+                        <p className="text-[10px] opacity-65 tabular-nums truncate">
+                          {q.year || 'TBA'}
+                          {q.primaryCountryCode ? ` · ${q.primaryCountryCode}` : ''}
+                        </p>
                       </div>
                     </button>
                   ))}

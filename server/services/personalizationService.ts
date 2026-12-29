@@ -1,144 +1,121 @@
-// ULTRA+ AI-Driven Personalization 2.0 Engine
-// OpenAI / Fero Deep Intelligence Layer for Meaningful Preference Inference
-// Grounded in Real TMDB Metadata, Structured Memory, Contradiction Detection & Continuous Feedback
+// ULTRA+ Personalization Intelligence Service
+// Uses Gemini via @google/genai Interactions API (store: false) strictly server-side.
+// Recombee remains PAUSED. Zero OpenAI dependency. Zero customer-facing AI/Gemini/FERO branding.
 
-import { GoogleGenAI } from '@google/genai';
-import OpenAI from 'openai';
 import {
   ContentItem,
   PersonalizationEvent,
   StructuredTasteSignal,
   PersonalizationMemory,
   ExplicitPreference,
-  TasteContradiction,
+  ExplicitFeedbackItem,
   RecommendationOutcome,
   PersonalizationAuditEntry
 } from '../../src/types/index';
-import { tmdbService } from './tmdbService';
+import {
+  isGeminiAvailable,
+  runStructuredGeminiInteraction
+} from './tasteIntelligenceService';
 
-let geminiClient: GoogleGenAI | null = null;
-let openaiClient: OpenAI | null = null;
-let openAiDisabled = false;
-
-function isOpenAiPermanentOrQuotaError(err: any): boolean {
-  const msg = String(err?.message || '').toLowerCase();
-  const status = err?.status ?? err?.code;
-  return (
-    status === 429 ||
-    status === 401 ||
-    status === 403 ||
-    msg.includes('429') ||
-    msg.includes('credits remaining') ||
-    msg.includes('insufficient_quota') ||
-    msg.includes('billing') ||
-    msg.includes('invalid_api_key')
-  );
-}
-
-function getAIClient(): { gemini: GoogleGenAI | null; openai: OpenAI | null } {
-  if (process.env.GEMINI_API_KEY && !geminiClient) {
-    geminiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build'
-        }
+const SIGNAL_INFERENCE_SCHEMA = {
+  type: 'object',
+  properties: {
+    signals: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string' },
+          value: { type: 'string' },
+          direction: { type: 'string' },
+          confidence: { type: 'number' },
+          rationale: { type: 'string' }
+        },
+        required: ['type', 'value', 'direction', 'confidence']
       }
-    });
-  }
-  if (!openAiDisabled && process.env.OPENAI_API_KEY && !openaiClient) {
-    openaiClient = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
-      maxRetries: 0
-    });
-  }
-  return { gemini: geminiClient, openai: openAiDisabled ? null : openaiClient };
-}
+    },
+    recentInterestTopic: { type: 'string' }
+  },
+  required: ['signals']
+};
 
-const PERSONALIZATION_GEMINI_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3.5-flash-lite'
-];
+const BATCH_REBALANCE_SCHEMA = {
+  type: 'object',
+  properties: {
+    confirmedPositive: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string' },
+          value: { type: 'string' },
+          confidence: { type: 'number' }
+        },
+        required: ['type', 'value', 'confidence']
+      }
+    },
+    confirmedNegative: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string' },
+          value: { type: 'string' },
+          confidence: { type: 'number' }
+        },
+        required: ['type', 'value', 'confidence']
+      }
+    },
+    contradictions: {
+      type: 'array',
+      items: { type: 'string' }
+    }
+  },
+  required: ['confirmedPositive', 'confirmedNegative', 'contradictions']
+};
 
-async function executePersonalizationAIWithFallback<T = any>(
+const EXPLICIT_STATEMENT_SCHEMA = {
+  type: 'object',
+  properties: {
+    category: { type: 'string' },
+    signals: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string' },
+          value: { type: 'string' },
+          direction: { type: 'string' },
+          confidence: { type: 'number' }
+        },
+        required: ['type', 'value', 'direction', 'confidence']
+      }
+    }
+  },
+  required: ['category', 'signals']
+};
+
+async function executePersonalizationGemini<T = any>(
   prompt: string,
   options: {
     systemRole?: string;
-    temperature?: number;
-    logPrefix?: string;
-  } = {}
+    schema: Record<string, unknown>;
+    timeoutMs?: number;
+  }
 ): Promise<T | null> {
-  const { gemini, openai } = getAIClient();
-  const {
-    systemRole = 'You are the structured personalization inference engine for ULTRA+.',
-    temperature = 0.3,
-    logPrefix = '[Personalization AI]'
-  } = options;
-
-  if (gemini) {
-    for (const model of PERSONALIZATION_GEMINI_MODELS) {
-      try {
-        const res = await gemini.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            systemInstruction: systemRole,
-            responseMimeType: 'application/json'
-          }
-        });
-        if (res && res.text) {
-          const cleaned = res.text.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim();
-          return JSON.parse(cleaned) as T;
-        }
-      } catch (err: any) {
-        const isHighDemand =
-          err?.status === 503 ||
-          err?.code === 503 ||
-          err?.status === 429 ||
-          err?.message?.includes('503') ||
-          err?.message?.includes('429') ||
-          err?.message?.includes('high demand') ||
-          err?.message?.includes('UNAVAILABLE') ||
-          err?.message?.includes('quota');
-
-        if (isHighDemand) {
-          console.info(`${logPrefix} Model ${model} is experiencing high demand. Trying next fallback...`);
-        } else {
-          console.info(`${logPrefix} Model ${model} unavailable. Trying next fallback...`);
-        }
-        await new Promise((resolve) => setTimeout(resolve, 150));
-      }
-    }
-  }
-
-  if (openai && !openAiDisabled) {
-    try {
-      const completion = await openai.chat.completions.create({
-        model: process.env.OPENAI_PERSONALIZATION_MODEL || process.env.FERO_MODEL || 'gpt-4o-mini',
-        messages: [
-          { role: 'system', content: systemRole },
-          { role: 'user', content: prompt }
-        ],
-        response_format: { type: 'json_object' },
-        temperature
-      });
-      const content = completion.choices[0]?.message?.content || '{}';
-      const cleaned = content.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '').trim();
-      return JSON.parse(cleaned) as T;
-    } catch (err: any) {
-      if (isOpenAiPermanentOrQuotaError(err)) {
-        openAiDisabled = true;
-      }
-    }
-  }
-
-  return null;
+  if (!isGeminiAvailable()) return null;
+  return runStructuredGeminiInteraction<T>({
+    systemPrompt: options.systemRole || 'Extract structured entertainment taste signals accurately. Output JSON only.',
+    inputText: prompt,
+    responseSchema: options.schema,
+    timeoutMs: options.timeoutMs ?? 10_000
+  });
 }
 
-// In-Memory storage for Personalization Memory & Audit logs per profile
+// In-Memory storage strictly scoped by user/profile key (user:<uid>:<profileId> or guest:<profileId>)
 const memoryStore = new Map<string, PersonalizationMemory>();
 const auditLogStore = new Map<string, PersonalizationAuditEntry[]>();
-const eventQueueStore = new Map<string, PersonalizationEvent[]>();
+const explicitFeedbackStore = new Map<string, ExplicitFeedbackItem[]>();
 
 function createInitialMemory(profileId: string): PersonalizationMemory {
   return {
@@ -239,11 +216,45 @@ export class PersonalizationIntelligenceService {
   }
 
   /**
-   * Core AI Interpretation: Uses OpenAI (or Gemini) to analyze a meaningful event
-   * against verified TMDB metadata and user context, returning structured taste signals
+   * Reversible per-scope explicit item feedback (like / dislike / more_like_this / less_like_this / not_interested)
+   */
+  getExplicitFeedback(scopeKey: string): ExplicitFeedbackItem[] {
+    return explicitFeedbackStore.get(scopeKey) || [];
+  }
+
+  setExplicitFeedback(scopeKey: string, item: ExplicitFeedbackItem): ExplicitFeedbackItem[] {
+    const existing = explicitFeedbackStore.get(scopeKey) || [];
+    const filtered = existing.filter(
+      (f) => !(f.contentId === item.contentId && f.type === item.type)
+    );
+    const updated: ExplicitFeedbackItem[] = [
+      {
+        ...item,
+        id: item.id || `fb_${item.type}_${item.contentId}`,
+        updatedAt: item.updatedAt || new Date().toISOString()
+      },
+      ...filtered
+    ].slice(0, 300);
+    explicitFeedbackStore.set(scopeKey, updated);
+    return updated;
+  }
+
+  removeExplicitFeedback(scopeKey: string, contentId: number, type?: 'movie' | 'tv'): ExplicitFeedbackItem[] {
+    const existing = explicitFeedbackStore.get(scopeKey) || [];
+    const updated = existing.filter((f) => {
+      if (f.contentId !== contentId) return true;
+      if (type && f.type !== type) return true;
+      return false;
+    });
+    explicitFeedbackStore.set(scopeKey, updated);
+    return updated;
+  }
+
+  /**
+   * Core signal inference: Analyzes a meaningful interaction event server-side
+   * against verified metadata and user context, returning structured taste signals.
    */
   async interpretEventWithAI(event: PersonalizationEvent, existingMemory: PersonalizationMemory): Promise<StructuredTasteSignal[]> {
-    const { openai, gemini } = getAIClient();
     const item = event.contentItem;
     if (!item && !event.explicitStatement) {
       return [];
@@ -303,12 +314,12 @@ Respond with a JSON object matching:
     let parsedResult: any = null;
 
     try {
-      parsedResult = await executePersonalizationAIWithFallback(systemPrompt, {
-        temperature: 0.3,
-        logPrefix: '[Personalization Signal Inference]'
+      parsedResult = await executePersonalizationGemini(systemPrompt, {
+        schema: SIGNAL_INFERENCE_SCHEMA,
+        timeoutMs: 10_000
       });
     } catch {
-      console.info('[Personalization Engine] AI inference skipped; falling back to direct heuristic signals.');
+      // Deterministic fallback runs below
     }
 
     const outputSignals: StructuredTasteSignal[] = [];
@@ -473,8 +484,6 @@ Respond with a JSON object matching:
     const memory = this.getMemory(profileId);
     if (!events || events.length === 0) return memory;
 
-    const { openai, gemini } = getAIClient();
-
     const summaryList = events.slice(0, 15).map((e) => ({
       type: e.type,
       title: e.contentItem?.title,
@@ -505,9 +514,9 @@ Respond in JSON:
 }`;
 
     try {
-      const batchResult: any = await executePersonalizationAIWithFallback(batchPrompt, {
-        temperature: 0.3,
-        logPrefix: '[Personalization Batch Rebalance]'
+      const batchResult: any = await executePersonalizationGemini(batchPrompt, {
+        schema: BATCH_REBALANCE_SCHEMA,
+        timeoutMs: 10_000
       });
 
       if (batchResult) {
@@ -551,7 +560,6 @@ Respond in JSON:
    */
   async processExplicitStatement(profileId: string, statement: string): Promise<{ memory: PersonalizationMemory; preference: ExplicitPreference }> {
     const memory = this.getMemory(profileId);
-    const { openai, gemini } = getAIClient();
 
     const prompt = `The user made an explicit statement about their movie/TV preferences:
 "${statement}"
@@ -573,12 +581,12 @@ Respond in JSON:
 
     let parsed: any = null;
     try {
-      parsed = await executePersonalizationAIWithFallback(prompt, {
-        temperature: 0.2,
-        logPrefix: '[Explicit Preference Extraction]'
+      parsed = await executePersonalizationGemini(prompt, {
+        schema: EXPLICIT_STATEMENT_SCHEMA,
+        timeoutMs: 10_000
       });
     } catch {
-      console.info('[Personalization Engine] Explicit preference AI parsing skipped.');
+      // Deterministic fallback runs below
     }
 
     const derivedSignals: StructuredTasteSignal[] = [];
@@ -763,14 +771,14 @@ Respond in JSON:
     const uniqueMatched = Array.from(new Set(matched));
     const normalized = Math.min(99, Math.max(50, matchScore));
     const headline = uniqueMatched.length > 0
-      ? `Strong alignment with your interest in ${uniqueMatched[0]}`
+      ? `Matches your interest in ${uniqueMatched[0]}`
       : isAnimeCandidate
-      ? `Recommended anime pick (${item.rating?.toFixed(1) || '7.8'}/10 TMDB)`
-      : `High global consensus with a ${item.rating?.toFixed(1) || '7.5'}/10 rating`;
+      ? `Standout anime pick (${item.rating?.toFixed(1) || '7.8'}/10)`
+      : `Widely acclaimed with a ${item.rating?.toFixed(1) || '7.5'}/10 rating`;
 
     const sourceRationale = memory.behaviorPatterns.completionRate >= 80
-      ? `Tailored to your completion patterns and multi-signal taste across films, series, and anime.`
-      : `Recommended based on multi-signal entertainment patterns across ULTRA+.`;
+      ? `Picked from your watch history, ratings, and taste across films, series, and anime.`
+      : `Curated from your preferences and viewing activity on ULTRA+.`;
 
     return {
       matchPercentage: normalized,

@@ -18,6 +18,13 @@ import {
   Community4kReportStatus,
   WatchTestPoolItem
 } from '../../src/types/community4k';
+import {
+  ALL_INTERNATIONAL_ORIGIN_COUNTRIES,
+  classifyMovieRegion,
+  countMoviesByRegion,
+  matchesWatchTestRegion,
+  normalizeWatchTestRegion
+} from '../../src/utils/watchTestRegion';
 
 export const community4kApiRouter = express.Router();
 
@@ -429,6 +436,11 @@ community4kApiRouter.get('/watch-test/movie/:tmdbId', optionalCommunityUser, asy
       genres: movie.genres || []
     });
 
+    const regionInfo = classifyMovieRegion({
+      productionCountries: movie.productionCountries,
+      originCountry: movie.originCountry
+    });
+
     const item: WatchTestPoolItem = {
       id: movie.id,
       tmdbId,
@@ -443,6 +455,14 @@ community4kApiRouter.get('/watch-test/movie/:tmdbId', optionalCommunityUser, asy
       genres: movie.genres || [],
       genreIds: movie.genreIds || [],
       popularity: movie.popularity,
+      originCountry: movie.originCountry,
+      productionCountries: movie.productionCountries,
+      originalLanguage: movie.originalLanguage,
+      regionClassification: regionInfo.classification,
+      primaryCountryCode: regionInfo.primaryCountryCode,
+      primaryCountryName: regionInfo.primaryCountryName,
+      isCoProduction: regionInfo.isCoProduction,
+      regionLabel: regionInfo.label,
       communitySummary: summary,
       isReported: reportedIds.has(tmdbId),
       isSeenByUser: userSeenIds.has(tmdbId),
@@ -463,6 +483,7 @@ community4kApiRouter.get('/watch-test/pool', optionalCommunityUser, async (req: 
     const query = String(req.query.query || '').trim();
     const genreId = req.query.genreId ? Number(req.query.genreId) : undefined;
     const year = req.query.year ? Number(req.query.year) : undefined;
+    const region = normalizeWatchTestRegion(req.query.region);
     const sortBy = String(req.query.sortBy || 'popularity.desc');
     const hideReported = req.query.hideReported === 'true';
     const hideSeen = req.query.hideSeen === 'true';
@@ -481,9 +502,19 @@ community4kApiRouter.get('/watch-test/pool', optionalCommunityUser, async (req: 
         reportedCount: reportedIds.size,
         seenCount: userSeenIds.size,
         filteredPre2016Count: 0,
+        filteredRegionCount: 0,
+        region,
+        regionCounts: { all: 0, hollywood: 0, international: 0, unknown: 0 },
         tmdbConfigured: tmdbService.isConfigured()
       });
     }
+
+    const discoverOriginParam =
+      region === 'hollywood'
+        ? 'US'
+        : region === 'international'
+        ? ALL_INTERNATIONAL_ORIGIN_COUNTRIES.join('|')
+        : undefined;
 
     let rawResult: { items: any[]; page: number; totalPages: number };
     if (query) {
@@ -499,7 +530,8 @@ community4kApiRouter.get('/watch-test/pool', optionalCommunityUser, async (req: 
           genreId: genreId && Number.isInteger(genreId) ? genreId : undefined,
           year: year && Number.isInteger(year) ? year : undefined,
           sortBy,
-          minReleaseDate: MIN_4K_POOL_RELEASE_DATE
+          minReleaseDate: MIN_4K_POOL_RELEASE_DATE,
+          withOriginCountry: discoverOriginParam
         },
         page
       );
@@ -511,10 +543,13 @@ community4kApiRouter.get('/watch-test/pool', optionalCommunityUser, async (req: 
     }
 
     const rawMovies = rawResult.items.filter((m) => m.type === 'movie');
-    const movies = rawMovies.filter((m) =>
+    const post2016Movies = rawMovies.filter((m) =>
       community4kStore.isMovieEligibleFor4kCatalog(m.tmdbId || m.id, m.year, m.releaseDate)
     );
-    const filteredPre2016Count = Math.max(0, rawMovies.length - movies.length);
+    const filteredPre2016Count = Math.max(0, rawMovies.length - post2016Movies.length);
+
+    // Enrich with real TMDB production_countries (cached 7 days) so region classification never relies on original_language
+    const movies = await tmdbService.enrichMoviesWithCountryMetadata(post2016Movies, 8);
 
     community4kStore.registerMoviesFromFeed(
       movies.map((m) => ({
@@ -528,10 +563,14 @@ community4kApiRouter.get('/watch-test/pool', optionalCommunityUser, async (req: 
       }))
     );
 
-    const enriched: WatchTestPoolItem[] = movies
+    const enrichedAll: WatchTestPoolItem[] = movies
       .map((m) => {
         const tmdbId = m.tmdbId || m.id;
         const restoration = community4kStore.getVerified4kRestoration(tmdbId);
+        const regionInfo = classifyMovieRegion({
+          productionCountries: m.productionCountries,
+          originCountry: m.originCountry
+        });
         return {
           id: m.id,
           tmdbId,
@@ -546,6 +585,14 @@ community4kApiRouter.get('/watch-test/pool', optionalCommunityUser, async (req: 
           genres: m.genres || [],
           genreIds: m.genreIds || [],
           popularity: m.popularity,
+          originCountry: m.originCountry,
+          productionCountries: m.productionCountries,
+          originalLanguage: m.originalLanguage,
+          regionClassification: regionInfo.classification,
+          primaryCountryCode: regionInfo.primaryCountryCode,
+          primaryCountryName: regionInfo.primaryCountryName,
+          isCoProduction: regionInfo.isCoProduction,
+          regionLabel: regionInfo.label,
           communitySummary: community4kStore.computeMovieSummary(tmdbId, {
             tmdbId,
             title: m.title,
@@ -568,6 +615,12 @@ community4kApiRouter.get('/watch-test/pool', optionalCommunityUser, async (req: 
         return true;
       });
 
+    const regionCounts = countMoviesByRegion(enrichedAll);
+    const enriched = enrichedAll.filter((item) =>
+      matchesWatchTestRegion(item.regionClassification, region)
+    );
+    const filteredRegionCount = Math.max(0, enrichedAll.length - enriched.length);
+
     return sendOk(res, {
       items: enriched,
       page: rawResult.page,
@@ -576,6 +629,9 @@ community4kApiRouter.get('/watch-test/pool', optionalCommunityUser, async (req: 
       reportedCount: reportedIds.size,
       seenCount: userSeenIds.size,
       filteredPre2016Count,
+      filteredRegionCount,
+      region,
+      regionCounts,
       tmdbConfigured: tmdbService.isConfigured()
     });
   } catch (err: any) {
@@ -643,6 +699,7 @@ community4kApiRouter.post('/watch-test/next', optionalCommunityUser, async (req:
 
     const genreId = req.body?.genreId ? Number(req.body.genreId) : undefined;
     const year = req.body?.year ? Number(req.body.year) : undefined;
+    const region = normalizeWatchTestRegion(req.body?.region);
     const preferAi = req.body?.preferAi !== false;
     const recentAvoidTitles = community4kStore.getRecentReportedOrSeenTitles(
       req.communityUser?.uid,
@@ -656,6 +713,7 @@ community4kApiRouter.post('/watch-test/next', optionalCommunityUser, async (req:
       recentAvoidTitles,
       genreId: genreId && Number.isInteger(genreId) ? genreId : undefined,
       year: year && Number.isInteger(year) ? year : undefined,
+      region,
       preferAi
     });
 

@@ -123,6 +123,10 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
   const [secondaryAnchorRecommendations, setSecondaryAnchorRecommendations] = useState<{ anchor: ContentItem; anchorTitle: string; items: ContentItem[] } | null>(null);
   const [userGenrePicks, setUserGenrePicks] = useState<{ genreId: number; genreName: string; items: ContentItem[] }[]>([]);
   const [personalizedAnimePool, setPersonalizedAnimePool] = useState<ContentItem[]>([]);
+  const [westernAnimationPool, setWesternAnimationPool] = useState<ContentItem[]>([]);
+  const [internationalPool, setInternationalPool] = useState<ContentItem[]>([]);
+  const [newReleasesPool, setNewReleasesPool] = useState<ContentItem[]>([]);
+  const [cachedRankHints, setCachedRankHints] = useState<Map<string, number>>(new Map());
   const [recommendedForYou, setRecommendedForYou] = useState<ContentItem[]>([]);
   const [homeCuratedRails, setHomeCuratedRails] = useState<PopulatedCuratedCollection[]>([]);
   const [homeCuratedTotal, setHomeCuratedTotal] = useState<number>(50);
@@ -510,6 +514,10 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
           setSecondaryAnchorRecommendations(null);
           setUserGenrePicks([]);
           setPersonalizedAnimePool([]);
+          setWesternAnimationPool([]);
+          setInternationalPool([]);
+          setNewReleasesPool([]);
+          setCachedRankHints(new Map());
           setRecommendedForYou([]);
         }
         return;
@@ -588,10 +596,44 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
             .catch(() => null)
         );
 
-        const [recResults, fetchedAnime, genreResults] = await Promise.all([
+        // Fetch Western Animation, International Discoveries & New Releases in parallel
+        const currentYear = new Date().getFullYear();
+        const preferredIntlCountry = tasteProfile.preferredCountries?.find((c) => c.code && c.code !== 'US')?.code;
+        const preferredIntlLang = tasteProfile.weightedLanguages?.find((l) => l.language && l.language !== 'en')?.language;
+
+        const westernAnimPromise = Promise.all([
+          api.discover({ mediaType: 'movie', genreId: 16, sortBy: 'popularity.desc' }).catch(() => []),
+          api.discover({ mediaType: 'tv', genreId: 16, sortBy: 'popularity.desc' }).catch(() => [])
+        ]).then(([m, t]) =>
+          [...(m || []), ...(t || [])].filter((it) => {
+            const lang = (it.originalLanguage || it.original_language || '').toLowerCase();
+            return lang !== 'ja';
+          })
+        );
+
+        const intlFilters: Record<string, any> = preferredIntlCountry
+          ? { mediaType: 'movie', originCountry: preferredIntlCountry, sortBy: 'vote_average.desc', voteCountGte: 50 }
+          : preferredIntlLang
+            ? { mediaType: 'movie', language: preferredIntlLang, sortBy: 'popularity.desc' }
+            : { mediaType: 'movie', language: 'ko', sortBy: 'popularity.desc' };
+
+        const internationalPromise = Promise.all([
+          api.discover(intlFilters).catch(() => []),
+          api.discover({ mediaType: 'tv', language: preferredIntlLang || 'ko', sortBy: 'popularity.desc' }).catch(() => [])
+        ]).then(([m, t]) => [...(m || []), ...(t || [])]);
+
+        const newReleasesPromise = Promise.all([
+          api.discover({ mediaType: 'movie', year: currentYear, sortBy: 'popularity.desc' }).catch(() => []),
+          api.discover({ mediaType: 'tv', year: currentYear, sortBy: 'popularity.desc' }).catch(() => [])
+        ]).then(([m, t]) => [...(m || []), ...(t || [])]);
+
+        const [recResults, fetchedAnime, genreResults, fetchedWesternAnim, fetchedIntl, fetchedNewReleases] = await Promise.all([
           Promise.all(recPromises),
           animeFetchPromise,
-          Promise.all(genrePoolPromises)
+          Promise.all(genrePoolPromises),
+          westernAnimPromise,
+          internationalPromise,
+          newReleasesPromise
         ]);
 
         if (!isMounted) return;
@@ -624,19 +666,81 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
         }
 
         setPersonalizedAnimePool(fetchedAnime);
+        setWesternAnimationPool(fetchedWesternAnim);
+        setInternationalPool(fetchedIntl);
+        setNewReleasesPool(fetchedNewReleases);
         setUserGenrePicks(
           genreResults.filter((g): g is { genreId: number; genreName: string; items: ContentItem[] } =>
             Boolean(g && g.items.length > 0)
           )
         );
 
-        // Unified high-confidence picks pool from anchors + genre picks + anime
+        // Unified high-confidence picks pool from anchors + genre picks + anime + international
         const combinedPicks = [
           ...primaryAnchorItems,
           ...genreResults.flatMap((g) => (g ? g.items.slice(0, 8) : [])),
-          ...fetchedAnime.slice(0, 10)
+          ...fetchedAnime.slice(0, 8),
+          ...fetchedIntl.slice(0, 6)
         ];
         setRecommendedForYou(combinedPicks);
+
+        // Non-blocking cached server-side re-ranking on verified candidate slice
+        const rerankSeen = new Set<string>();
+        const rerankCandidates = combinedPicks
+          .filter((it) => {
+            if (!it || !it.id) return false;
+            const k = `${it.type}:${it.id}`;
+            if (rerankSeen.has(k)) return false;
+            rerankSeen.add(k);
+            return true;
+          })
+          .slice(0, 36)
+          .map((it) => ({
+            key: `${it.type}:${it.id}`,
+            title: it.title,
+            type: it.type,
+            genres: (it.genres || []).map((g) => g.name).filter(Boolean),
+            year: it.releaseDate ? parseInt(it.releaseDate.substring(0, 4), 10) || undefined : it.year,
+            language: it.originalLanguage || it.original_language,
+            countries: it.originCountry || it.origin_country,
+            rating: it.rating,
+            voteCount: it.voteCount
+          }));
+
+        if (rerankCandidates.length > 0) {
+          api
+            .rerankCandidates(
+              rerankCandidates,
+              {
+                summary: tasteProfile.synthesizedInsights?.summary || tasteProfile.tasteSummaryText,
+                topGenres: tasteProfile.favoriteGenres.slice(0, 5).map((g) => g.genreName),
+                preferredCountries: tasteProfile.preferredCountries?.slice(0, 4).map((c) => c.code),
+                preferredLanguages: tasteProfile.weightedLanguages?.slice(0, 4).map((l) => l.language),
+                contentStyles: tasteProfile.contentStyles?.slice(0, 5),
+                moreLikeThisTitles: (tasteProfile.explicitFeedback || [])
+                  .filter((f) => f.action === 'more_like_this' || f.action === 'like')
+                  .slice(0, 5)
+                  .map((f) => f.title),
+                lessLikeThisTitles: (tasteProfile.explicitFeedback || [])
+                  .filter((f) => f.action === 'less_like_this' || f.action === 'dislike')
+                  .slice(0, 5)
+                  .map((f) => f.title),
+                popularityPreference: tasteProfile.popularityPreference ?? 50
+              },
+              activeProfile?.id
+            )
+            .then((res) => {
+              if (!isMounted || !res?.hints) return;
+              const map = new Map<string, number>();
+              Object.entries(res.hints).forEach(([k, v]) => {
+                if (typeof v === 'number' && Number.isFinite(v)) map.set(k, v);
+              });
+              if (map.size > 0) setCachedRankHints(map);
+            })
+            .catch(() => {
+              // Silent deterministic fallback
+            });
+        }
       } catch {
         // Fallback handled silently
       }
@@ -784,6 +888,9 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
     const eligibleTopRated = filterList(topRated);
     const eligibleUpcoming = filterList(upcoming);
     const eligibleAnime = filterList(personalizedAnimePool);
+    const eligibleWesternAnim = filterList(westernAnimationPool);
+    const eligibleInternational = filterList(internationalPool);
+    const eligibleNewReleases = filterList(newReleasesPool);
     const eligibleRecs = filterList(recommendedForYou);
 
     const isPersonalized = recommendationMode === 'PERSONALIZED';
@@ -833,6 +940,10 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
         highRatedPicks: eligibleRecs,
         upcomingItems: eligibleUpcoming,
         animeItems: eligibleAnime,
+        westernAnimationItems: eligibleWesternAnim,
+        internationalItems: eligibleInternational,
+        newReleasesItems: eligibleNewReleases,
+        cachedRankHints,
         becauseAnchors
       }).filter(
         (rail) =>
@@ -860,19 +971,20 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
       });
     });
 
+    const notInterestedSet = new Set(tasteProfile.notInterestedTitles || []);
     const dedupe = (itemsList: ContentItem[], max = 20): ContentItem[] => {
       const filtered: ContentItem[] = [];
-      const validList = (itemsList || []).filter((i) => i && i.id);
+      const validList = (itemsList || []).filter((i) => i && i.id && !notInterestedSet.has(i.id));
       for (const item of validList) {
         const k = `${item.type}:${item.tmdbId || item.id}`;
-        if (!seenKeys.has(k) && !tasteProfile.notInterestedTitles?.includes(item.id)) {
+        if (!seenKeys.has(k)) {
           filtered.push(item);
           seenKeys.add(k);
           RecommendationExposureTracker.markPageSeen(item.id, item.type);
           if (filtered.length >= max) break;
         }
       }
-      return filtered.length > 0 ? filtered : validList;
+      return filtered.length > 0 ? filtered : validList.slice(0, max);
     };
 
     return {
@@ -897,6 +1009,10 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
     trending,
     recommendedForYou,
     personalizedAnimePool,
+    westernAnimationPool,
+    internationalPool,
+    newReleasesPool,
+    cachedRankHints,
     userGenrePicks,
     popularMovies,
     popularTV,
@@ -1174,7 +1290,7 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
                 </h3>
                 <p className="text-xs sm:text-sm text-[var(--ultra-text-secondary)]">
                   {recommendationMode === 'PERSONALIZED'
-                    ? 'Fero selected these rotating thematic rails around your taste profile without repeating titles.'
+                    ? 'A rotating mix of curated collections shaped around your taste without repeating titles.'
                     : 'Hand-picked cinema and television rails across hidden gems, decades, genres, and global filmmaking.'}
                 </p>
               </div>
@@ -1200,7 +1316,7 @@ export const HomePage: React.FC<{ onNavigate: (path: string) => void }> = ({ onN
               if (filteredCurated.length === 0) return null;
               const subtitlePrefix =
                 recommendationMode === 'PERSONALIZED' && rail.feroHighlighted && rail.tasteMatchScore
-                  ? `Fero ${rail.tasteMatchScore}% Taste Match — `
+                  ? `${rail.tasteMatchScore}% Taste Match — `
                   : '';
               return (
                 <SafeBoundary key={`sb_curated_${rail.config.id}`} isolateOnly componentName={`HomeCuratedRow:${rail.config.id}`}>

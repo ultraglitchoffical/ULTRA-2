@@ -43,11 +43,33 @@ interface Props {
 }
 
 const CONFIDENCE_LABELS: Record<FeroConfidenceLevel, { label: string; className: string }> = {
-  verified: { label: 'Verified info', className: 'text-emerald-300 border-emerald-500/30 bg-emerald-950/30' },
+  verified: { label: 'Verified', className: 'text-emerald-300 border-emerald-500/30 bg-emerald-950/30' },
   likely: { label: 'Likely cause', className: 'text-sky-300 border-sky-500/30 bg-sky-950/30' },
   troubleshooting: { label: 'Troubleshooting', className: 'text-indigo-300 border-indigo-500/30 bg-indigo-950/30' },
   unknown: { label: 'Needs confirmation', className: 'text-amber-300 border-amber-500/30 bg-amber-950/30' }
 };
+
+// Safe inline formatter for **bold** and `code` without raw HTML injection.
+function renderFormattedInline(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code key={idx} className="px-1 py-0.5 rounded bg-white/10 font-mono text-[11px] text-sky-200">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
 
 function readGuestToken(): string | undefined {
   try {
@@ -479,10 +501,10 @@ export const FeroSupportChat: React.FC<Props> = ({
               <p className="text-xs text-slate-500 text-center py-10">Loading conversation...</p>
             ) : messages.length === 0 ? (
               <div className="space-y-6 py-4 max-w-2xl">
-                <div className="space-y-2">
-                  <p className="text-base font-semibold text-white">Hi — I’m FERO, your ULTRA+ AI support assistant.</p>
+                <div className="space-y-1.5">
+                  <p className="text-base font-semibold text-white">Hey — what can I help you with?</p>
                   <p className="text-xs text-slate-400 leading-relaxed">
-                    Tell me what’s going on with your account, playback, Watch Party, or profiles. I can help troubleshoot immediately and clearly distinguish verified facts from suggestions. Please don’t share passwords or private keys.
+                    Ask about playback, sign-in, Continue Watching, profiles, Watch Party, or anything else on ULTRA+. Don’t share passwords or private keys.
                   </p>
                 </div>
 
@@ -506,7 +528,8 @@ export const FeroSupportChat: React.FC<Props> = ({
             ) : (
               messages.map((m) => {
                 const isUser = m.senderType === 'customer';
-                const conf = !isUser && m.metadata?.confidence ? CONFIDENCE_LABELS[m.metadata.confidence] : null;
+                const showUnknownBadge = !isUser && m.metadata?.confidence === 'unknown';
+                const conf = showUnknownBadge ? CONFIDENCE_LABELS.unknown : null;
                 return (
                   <div key={m.id} className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
                     {!isUser && (
@@ -523,7 +546,7 @@ export const FeroSupportChat: React.FC<Props> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
                         <span className={isUser ? 'text-slate-600 font-semibold' : 'text-sky-300 font-semibold'}>
-                          {isUser ? 'You' : 'FERO AI'}
+                          {isUser ? 'You' : 'FERO'}
                         </span>
                         <div className="flex items-center gap-2">
                           {conf && (
@@ -531,12 +554,14 @@ export const FeroSupportChat: React.FC<Props> = ({
                               {conf.label}
                             </span>
                           )}
-                          <span className={isUser ? 'text-slate-500 font-mono' : 'text-slate-500 font-mono'}>
+                          <span className="text-slate-500 font-mono">
                             {formatDateTime(m.createdAt)}
                           </span>
                         </div>
                       </div>
-                      <div className="whitespace-pre-wrap break-words">{m.content}</div>
+                      <div className="whitespace-pre-wrap break-words leading-relaxed">
+                        {isUser ? m.content : renderFormattedInline(m.content)}
+                      </div>
                       {!isUser && m.metadata?.suggestEscalation && activeConv?.status !== 'escalated' && (
                         <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] text-slate-400">

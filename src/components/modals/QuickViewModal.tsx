@@ -17,7 +17,9 @@ import {
   Film,
   ArrowRight,
   Star,
+  ThumbsUp,
   ThumbsDown,
+  EyeOff,
   Sparkles
 } from 'lucide-react';
 import { useModal } from '../../context/ModalContext';
@@ -57,7 +59,10 @@ export const QuickViewModal: React.FC<{ onNavigate: (path: string) => void }> = 
     rateContent,
     getUserRating,
     markNotInterested,
-    isNotInterested
+    removeNotInterested,
+    isNotInterested,
+    getContentFeedback,
+    setContentFeedback
   } = useUserData();
   const { setInteractionAtmosphere, clearInteractionAtmosphere } = useAtmosphereActions();
   const { resolvedQuality } = useBackdropQuality();
@@ -439,6 +444,40 @@ export const QuickViewModal: React.FC<{ onNavigate: (path: string) => void }> = 
             </div>
           </div>
 
+          {/* Reversible Taste Feedback Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { action: 'like', label: 'Like', icon: ThumbsUp, activeClass: 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200' },
+                { action: 'more_like_this', label: 'More like this', icon: Sparkles, activeClass: 'bg-sky-500/20 border-sky-400/50 text-sky-200' },
+                { action: 'less_like_this', label: 'Less like this', icon: ThumbsDown, activeClass: 'bg-amber-500/20 border-amber-400/50 text-amber-200' },
+                { action: 'dislike', label: 'Dislike', icon: ThumbsDown, activeClass: 'bg-rose-500/20 border-rose-400/50 text-rose-200' },
+                { action: 'not_interested', label: notInt ? 'Hidden' : 'Not interested', icon: EyeOff, activeClass: 'bg-red-500/25 border-red-400/50 text-red-200' }
+              ] as const
+            ).map(({ action, label, icon: Icon, activeClass }) => {
+              const currentAction = getContentFeedback(quickViewItem.id, quickViewItem.type);
+              const isActive =
+                action === 'not_interested'
+                  ? notInt || currentAction === 'not_interested'
+                  : currentAction === action;
+              return (
+                <button
+                  key={action}
+                  type="button"
+                  onClick={() => setContentFeedback(quickViewItem, action)}
+                  className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border flex items-center gap-1.5 transition-all cursor-pointer ${
+                    isActive
+                      ? activeClass
+                      : 'bg-white/[0.04] border-white/10 text-white/70 hover:text-white hover:bg-white/[0.09]'
+                  }`}
+                >
+                  <Icon className="w-3 h-3" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Actions */}
           <div className="flex items-center justify-between gap-3 pt-4 border-t border-white/[0.08] flex-wrap">
             <div className="flex items-center gap-2.5 flex-wrap">
@@ -510,17 +549,21 @@ export const QuickViewModal: React.FC<{ onNavigate: (path: string) => void }> = 
 
               <button
                 onClick={() => {
-                  markNotInterested(quickViewItem);
-                  closeQuickView();
+                  if (notInt) {
+                    removeNotInterested(quickViewItem.id, quickViewItem.type);
+                  } else {
+                    markNotInterested(quickViewItem);
+                    closeQuickView();
+                  }
                 }}
                 className={`p-2.5 rounded-xl border text-sm transition-all active:scale-[0.95] cursor-pointer ${
                   notInt
                     ? 'bg-red-500/20 border-red-500/40 text-red-300'
                     : 'glossy-button-secondary text-slate-400 hover:text-red-300 hover:border-red-500/30'
                 }`}
-                title="Not Interested"
+                title={notInt ? 'Undo Not Interested' : 'Not Interested'}
               >
-                <ThumbsDown className="w-4 h-4" />
+                <EyeOff className="w-4 h-4" />
               </button>
             </div>
 

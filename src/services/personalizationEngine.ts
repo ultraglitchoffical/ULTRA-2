@@ -15,15 +15,26 @@ import {
   OnboardingSeedPreferences,
   PersonalizedRailSection,
   PersonalizedHeroPick,
-  TasteExplanationItem
+  TasteExplanationItem,
+  ExplicitFeedbackItem,
+  SynthesizedTasteProfile
 } from '../types/index';
 import { RecommendationExposureTracker } from './RecommendationExposureTracker';
 import {
   TMDB_GENRE_NAMES,
   LANGUAGE_LABELS,
+  COUNTRY_LABELS,
+  FILM_INDUSTRY_PRESETS,
+  AFRICAN_COUNTRY_CODES,
+  RECOMBEE_STATUS,
+  RECOMBEE_PAUSED,
   FormatBucket,
   resolveGenreList,
   extractGenreIds,
+  extractCountryCodes,
+  isInternationalItem,
+  computeCountryAffinities,
+  computePopularityBalanceBonus,
   classifyContentFormatBucket,
   computeMultiTimescaleDecay,
   computeLanguageAffinities,
@@ -32,7 +43,15 @@ import {
   buildRichRecommendationReasons
 } from './personalization/tasteAnalyticsHelpers';
 
-export { rerankWithDiversity, buildRichRecommendationReasons, classifyContentFormatBucket };
+export {
+  rerankWithDiversity,
+  buildRichRecommendationReasons,
+  classifyContentFormatBucket,
+  extractCountryCodes,
+  isInternationalItem,
+  RECOMBEE_STATUS,
+  RECOMBEE_PAUSED
+};
 
 export const DEFAULT_PERSONALIZATION_SETTINGS: PersonalizationSettings = {
   enabled: true,
@@ -124,6 +143,8 @@ export function buildTasteProfile(params: {
   favoritePeople?: { id: number; name: string; role: 'actor' | 'director' | 'creator'; profilePath: string | null }[];
   profileFavoriteGenreIds?: number[];
   onboardingPreferences?: OnboardingSeedPreferences | null;
+  explicitFeedback?: ExplicitFeedbackItem[];
+  synthesizedInsights?: SynthesizedTasteProfile | null;
 }): TasteProfile {
   const settings: PersonalizationSettings = {
     ...DEFAULT_PERSONALIZATION_SETTINGS,
@@ -139,12 +160,17 @@ export function buildTasteProfile(params: {
   const decadeMap = new Map<string, number>();
   const yearMap = new Map<number, number>();
   const langMap = new Map<string, { weight: number; count: number }>();
+  const countryMap = new Map<string, { weight: number; count: number }>();
+  const dislikedCountrySet = new Set<string>();
 
   const abandonedSet = new Set<number>();
   const abandonedGenreSet = new Set<number>();
+  const abandonedGenreCountMap = new Map<number, number>();
   const likedSet = new Set<number>();
   const dislikedSet = new Set<number>();
   const dislikedGenreSet = new Set<number>();
+  const moreLikeThisSet = new Set<number>();
+  const lessLikeThisSet = new Set<number>();
   const notInterestedSet = new Set<number>(
     settings.excludeNotInterested !== false
       ? (params.notInterested || []).filter((n) => n && n.contentId).map((n) => n.contentId)
@@ -213,6 +239,16 @@ export function buildTasteProfile(params: {
     prev.weight += weight;
     prev.count += 1;
     langMap.set(norm, prev);
+  };
+
+  const addCountrySignal = (code: string | undefined, weight: number) => {
+    if (!code) return;
+    const norm = code.toUpperCase().trim();
+    if (norm.length !== 2) return;
+    const prev = countryMap.get(norm) || { weight: 0, count: 0 };
+    prev.weight += weight;
+    prev.count += 1;
+    countryMap.set(norm, prev);
   };
 
   // 0. Onboarding & Pinned Profile Genre Seeds
@@ -287,8 +323,38 @@ export function buildTasteProfile(params: {
 
   if (params.onboardingPreferences?.preferredLanguages?.length) {
     for (const lang of params.onboardingPreferences.preferredLanguages) {
-      addLangSignal(lang, 7);
+      addLangSignal(lang, 8);
     }
+  }
+
+  // Countries & Film Industries from onboarding
+  if (params.onboardingPreferences?.preferredCountries?.length) {
+    for (const c of params.onboardingPreferences.preferredCountries) {
+      addCountrySignal(c, 12);
+    }
+  }
+  if (params.onboardingPreferences?.preferredIndustries?.length) {
+    for (const indId of params.onboardingPreferences.preferredIndustries) {
+      const preset = FILM_INDUSTRY_PRESETS.find((p) => p.id === indId);
+      if (preset) {
+        preset.countries.forEach((c) => addCountrySignal(c, 12));
+        preset.languages.forEach((l) => addLangSignal(l, 7));
+      }
+    }
+  }
+
+  // Animation & Anime interest level
+  const animInterest = params.onboardingPreferences?.animationInterest;
+  if (animInterest === 'heavy') {
+    bucketWeights.western_animation += 18;
+    bucketWeights.anime_series += 14;
+    bucketWeights.anime_movie += 12;
+    addGenreScore(16, TMDB_GENRE_NAMES[16], 16, 6, 10);
+  } else if (animInterest === 'some') {
+    bucketWeights.western_animation += 9;
+    addGenreScore(16, TMDB_GENRE_NAMES[16], 7, 3, 4);
+  } else if (animInterest === 'none' && !params.onboardingPreferences?.includeAnime) {
+    bucketWeights.western_animation -= 8;
   }
 
   if (params.onboardingPreferences?.contentInterests?.length) {
@@ -299,6 +365,20 @@ export function buildTasteProfile(params: {
       if (lower.includes('drama')) addGenreScore(18, TMDB_GENRE_NAMES[18], 6, 3, 3);
       if (lower.includes('crime') || lower.includes('doc')) addGenreScore(99, TMDB_GENRE_NAMES[99], 5, 2, 3);
       if (lower.includes('anim')) addGenreScore(16, TMDB_GENRE_NAMES[16], 5, 2, 3);
+    }
+  }
+
+  // Synthesized onboarding / profile insights (Gemini or deterministic fallback)
+  const activeInsights = params.synthesizedInsights || params.onboardingPreferences?.synthesizedTraits || undefined;
+  if (activeInsights?.recommendedTmdbFilters) {
+    for (const gid of activeInsights.recommendedTmdbFilters.genreIds || []) {
+      addGenreScore(gid, TMDB_GENRE_NAMES[gid], 4, 2, 3);
+    }
+    for (const lang of activeInsights.recommendedTmdbFilters.languages || []) {
+      addLangSignal(lang, 3);
+    }
+    for (const cc of activeInsights.recommendedTmdbFilters.countries || []) {
+      addCountrySignal(cc, 4);
     }
   }
 
@@ -348,6 +428,9 @@ export function buildTasteProfile(params: {
       bucketWeights[formatInfo.bucket] += 18;
       if (formatInfo.isConfirmedAnime) animeCount++;
       addLangSignal(item.originalLanguage || (formatInfo.isConfirmedAnime ? 'ja' : undefined), 10);
+      for (const cc of extractCountryCodes(item)) {
+        addCountrySignal(cc, 10);
+      }
       addYearSignal(item.releaseDate, 2);
 
       const resolvedGenres = resolveGenreList(item);
@@ -599,7 +682,8 @@ export function buildTasteProfile(params: {
       } else if (prog > 2 && prog < 20) {
         if (isStaleAbandonedKey(key, h.contentId, prog, h.watchedAt)) {
           abandonedSet.add(h.contentId);
-          completionMultiplier = -0.55; // Genuine >48h abandonment penalty
+          // Cautious weak negative signal: abandonment may be mood/time/interruption, NOT hatred of genre
+          completionMultiplier = -0.22;
         } else {
           completionMultiplier = 0; // Recent (<48h) or later-resumed entry: neutral
         }
@@ -633,14 +717,17 @@ export function buildTasteProfile(params: {
         bucketWeights[formatInfo.bucket] += baseSignal;
         if (formatInfo.isConfirmedAnime) animeCount++;
         addLangSignal(formatInfo.isConfirmedAnime ? 'ja' : undefined, baseSignal * 0.45);
+        if (formatInfo.isConfirmedAnime) addCountrySignal('JP', baseSignal * 0.45);
       }
 
       for (const g of resolvedGenres) {
         if (baseSignal !== 0) {
+          // Single abandonment only nudges genre slightly; positive history remains dominant
           addGenreScore(g.id, g.name, baseSignal, baseSignal * td.shortTerm, baseSignal * td.longTerm);
         }
         if (completionMultiplier < 0) {
           abandonedGenreSet.add(g.id);
+          abandonedGenreCountMap.set(g.id, (abandonedGenreCountMap.get(g.id) || 0) + 1);
         }
       }
 
@@ -659,7 +746,7 @@ export function buildTasteProfile(params: {
     }
   }
 
-  // 5. Not Interested Negative Signals
+  // 5. Not Interested Negative Signals (Strong Explicit Suppression)
   if (settings.useLikesDislikes && params.notInterested) {
     for (const ni of params.notInterested) {
       if (!ni || !ni.contentId) continue;
@@ -667,7 +754,58 @@ export function buildTasteProfile(params: {
       dislikedSet.add(ni.contentId);
       if (ni.genres) {
         for (const gid of ni.genres) {
-          addGenreScore(gid, TMDB_GENRE_NAMES[gid], -12, -10, -8);
+          addGenreScore(gid, TMDB_GENRE_NAMES[gid], -14, -12, -9);
+          dislikedGenreSet.add(gid);
+        }
+      }
+      if (ni.originCountries) {
+        for (const cc of ni.originCountries) {
+          addCountrySignal(cc, -3);
+        }
+      }
+    }
+  }
+
+  // 5b. Reversible Explicit Feedback (Like, Dislike, Not Interested, More Like This, Less Like This)
+  const explicitFeedbackList = (params.explicitFeedback || []).filter((f) => f && f.contentId);
+  if (settings.useLikesDislikes !== false && explicitFeedbackList.length > 0) {
+    for (const fb of explicitFeedbackList) {
+      const td = computeMultiTimescaleDecay(fb.updatedAt, settings.timeDecayWeight);
+      const genreIds = fb.genres || [];
+      if (fb.action === 'like') {
+        likedSet.add(fb.contentId);
+        dislikedSet.delete(fb.contentId);
+        for (const gid of genreIds) addGenreScore(gid, TMDB_GENRE_NAMES[gid], 14 * td.blended, 10 * td.shortTerm, 10 * td.longTerm);
+        (fb.originCountries || []).forEach((cc) => addCountrySignal(cc, 6 * td.blended));
+        if (fb.originalLanguage) addLangSignal(fb.originalLanguage, 5 * td.blended);
+      } else if (fb.action === 'more_like_this') {
+        likedSet.add(fb.contentId);
+        moreLikeThisSet.add(fb.contentId);
+        lessLikeThisSet.delete(fb.contentId);
+        for (const gid of genreIds) addGenreScore(gid, TMDB_GENRE_NAMES[gid], 16 * td.blended, 12 * td.shortTerm, 10 * td.longTerm);
+        (fb.originCountries || []).forEach((cc) => addCountrySignal(cc, 7 * td.blended));
+        if (fb.originalLanguage) addLangSignal(fb.originalLanguage, 6 * td.blended);
+      } else if (fb.action === 'dislike') {
+        dislikedSet.add(fb.contentId);
+        likedSet.delete(fb.contentId);
+        for (const gid of genreIds) {
+          addGenreScore(gid, TMDB_GENRE_NAMES[gid], -15 * td.blended, -12 * td.shortTerm, -9 * td.longTerm);
+          dislikedGenreSet.add(gid);
+        }
+        (fb.originCountries || []).forEach((cc) => addCountrySignal(cc, -4));
+      } else if (fb.action === 'less_like_this') {
+        lessLikeThisSet.add(fb.contentId);
+        moreLikeThisSet.delete(fb.contentId);
+        for (const gid of genreIds) {
+          addGenreScore(gid, TMDB_GENRE_NAMES[gid], -8 * td.blended, -8 * td.shortTerm, -5 * td.longTerm);
+        }
+      } else if (fb.action === 'not_interested') {
+        if (settings.excludeNotInterested !== false) {
+          notInterestedSet.add(fb.contentId);
+        }
+        dislikedSet.add(fb.contentId);
+        for (const gid of genreIds) {
+          addGenreScore(gid, TMDB_GENRE_NAMES[gid], -14 * td.blended, -12 * td.shortTerm, -8 * td.longTerm);
           dislikedGenreSet.add(gid);
         }
       }
@@ -754,6 +892,18 @@ export function buildTasteProfile(params: {
   });
   const weightedLanguages = computeLanguageAffinities(langMap);
   const preferredLanguages = weightedLanguages.map((l) => l.language);
+  const preferredCountries = computeCountryAffinities(countryMap);
+  const dislikedCountryEntries = Array.from(countryMap.entries())
+    .filter(([, v]) => v.weight <= -3)
+    .map(([code]) => code);
+  dislikedCountryEntries.forEach((cc) => dislikedCountrySet.add(cc));
+
+  const preferredIndustries = params.onboardingPreferences?.preferredIndustries || [];
+  const contentStyles = params.onboardingPreferences?.contentStyles || [];
+  const popularityPreference =
+    typeof params.onboardingPreferences?.popularityPreference === 'number'
+      ? Math.min(100, Math.max(0, params.onboardingPreferences.popularityPreference))
+      : activeInsights?.popularityBalance ?? 55;
 
   const subgenreAffinities = deriveSubgenreAffinities(favoriteGenres, animeAffinityScore);
 
@@ -861,6 +1011,11 @@ export function buildTasteProfile(params: {
     preferredYears: Array.from(yearMap.keys()),
     preferredLanguages,
     weightedLanguages,
+    preferredCountries,
+    dislikedCountryCodes: Array.from(dislikedCountrySet),
+    preferredIndustries,
+    contentStyles,
+    popularityPreference,
     preferredRuntime: 'medium',
     preferredMediaTypes: { movieRatio, tvRatio },
     formatBreakdown,
@@ -875,20 +1030,26 @@ export function buildTasteProfile(params: {
     subgenreAffinities,
     abandonedTitles: Array.from(abandonedSet),
     abandonedGenreIds: Array.from(abandonedGenreSet),
+    abandonedGenreCounts: Object.fromEntries(abandonedGenreCountMap.entries()),
     likedTitles: Array.from(likedSet),
     dislikedTitles: Array.from(dislikedSet),
     dislikedGenreIds: Array.from(dislikedGenreSet),
     notInterestedTitles: Array.from(notInterestedSet),
+    moreLikeThisTitles: Array.from(moreLikeThisSet),
+    lessLikeThisTitles: Array.from(lessLikeThisSet),
+    explicitFeedback: explicitFeedbackList,
     savedTitles: Array.from(savedSet),
     watchedTitleKeys: Array.from(watchedKeysSet),
     ratedTitles: params.ratings || [],
     onboardingPreferences: params.onboardingPreferences || undefined,
+    synthesizedInsights: activeInsights,
     currentTaste: {
       genres: currentTasteGenres,
       subgenres: subgenreAffinities.slice(0, 3).map((s) => s.name),
       moodThemes: Array.from(
         new Set([
           ...interestClusters.slice(0, 3).map((c) => c.label),
+          ...contentStyles.slice(0, 3),
           ...(params.onboardingPreferences?.contentInterests || []).slice(0, 3)
         ])
       ),
@@ -903,6 +1064,7 @@ export function buildTasteProfile(params: {
           ...(animeAffinityScore >= 25
             ? ['Anime Storytelling', 'Critically Acclaimed', 'High Consensus']
             : ['Critically Acclaimed', 'High Audience Consensus']),
+          ...(activeInsights?.thematicTraits || []).slice(0, 4),
           ...(params.onboardingPreferences?.contentInterests || []).slice(0, 4)
         ])
       ),
@@ -912,7 +1074,7 @@ export function buildTasteProfile(params: {
     combinedTaste,
     confidenceScores,
     tasteSummaryText,
-    totalSignalsCount: totalSignals,
+    totalSignalsCount: totalSignals + explicitFeedbackList.length + preferredCountries.length,
     lastCalculatedAt: new Date().toISOString(),
     personalizationSettings: settings
   };
@@ -1080,6 +1242,9 @@ export function getPersonalizationContext(tasteProfile: TasteProfile) {
     formatBreakdown: tasteProfile.formatBreakdown,
     interestClusters: tasteProfile.interestClusters || [],
     languageAffinities: tasteProfile.weightedLanguages || [],
+    countryAffinities: tasteProfile.preferredCountries || [],
+    contentStyles: tasteProfile.contentStyles || [],
+    popularityPreference: tasteProfile.popularityPreference ?? 50,
     ratingPatterns: {
       highRatedGenres: tasteProfile.favoriteGenres.slice(0, 2).map((g) => g.genreName),
       lowRatedGenres: tasteProfile.dislikedGenres.slice(0, 2).map((g) => g.genreName),
@@ -1172,7 +1337,8 @@ export function resetLearnedTasteProfile(rawTasteProfile: TasteProfile): TastePr
 export function scoreContentItemForUser(
   item: ContentItem,
   tasteProfile: TasteProfile,
-  surface = 'rail'
+  surface = 'rail',
+  cachedRankHints?: Map<string, number>
 ): number {
   if (!item) return 50;
   const itemId = item.tmdbId || item.id;
@@ -1181,7 +1347,7 @@ export function scoreContentItemForUser(
     return (item.rating || 6.5) * 10;
   }
 
-  // Hard negative exclusions
+  // Hard negative exclusion: Not Interested immediately suppresses title
   if (
     (item.id && tasteProfile.notInterestedTitles?.includes(item.id)) ||
     (itemId && tasteProfile.notInterestedTitles?.includes(itemId))
@@ -1191,18 +1357,33 @@ export function scoreContentItemForUser(
 
   let score = 46;
 
-  // Explicit dislike or abandonment suppression
+  // Explicit dislike / less-like-this / cautious abandonment suppression
   if (
     (item.id && tasteProfile.dislikedTitles?.includes(item.id)) ||
     (itemId && tasteProfile.dislikedTitles?.includes(itemId))
   ) {
-    score -= 42;
+    score -= 45;
+  }
+  if (
+    (item.id && tasteProfile.lessLikeThisTitles?.includes(item.id)) ||
+    (itemId && tasteProfile.lessLikeThisTitles?.includes(itemId))
+  ) {
+    score -= 24;
   }
   if (
     (item.id && tasteProfile.abandonedTitles?.includes(item.id)) ||
     (itemId && tasteProfile.abandonedTitles?.includes(itemId))
   ) {
-    score -= 26;
+    // Moderate title-specific penalty; do NOT assume hatred of the whole genre
+    score -= 20;
+  }
+
+  // Positive explicit feedback boost
+  if (
+    (item.id && tasteProfile.moreLikeThisTitles?.includes(item.id)) ||
+    (itemId && tasteProfile.moreLikeThisTitles?.includes(itemId))
+  ) {
+    score += 10;
   }
 
   // Settings calibration
@@ -1211,9 +1392,9 @@ export function scoreContentItemForUser(
   const exploratoryMode = discoveryBalance === 'exploratory' || discoveryBalance === 'adventurous' || serendipity === 'high';
   const familiarMode = discoveryBalance === 'familiar' || discoveryBalance === 'conservative' || serendipity === 'low';
 
-  // 1. TMDB Consensus Quality Prior (scaled by vote confidence so 1-vote noise doesn't dominate)
+  // 1. Consensus Quality Prior (scaled by vote confidence so 1-vote noise doesn't dominate)
   const voteConfidence = Math.min(1, Math.log10((item.voteCount || 50) + 10) / 3.2);
-  score += ((item.rating || 6.2) * 2.4) * (0.65 + 0.35 * voteConfidence);
+  score += ((item.rating || 6.2) * 2.2) * (0.65 + 0.35 * voteConfidence);
 
   // 2. Genre Affinity across both `genres` and `genreIds`
   const resolvedGenres = resolveGenreList(item);
@@ -1232,10 +1413,30 @@ export function scoreContentItemForUser(
 
     const dg = tasteProfile.dislikedGenres.find((d) => d.genreId === g.id);
     if (dg) {
-      score -= Math.min(dg.penalty * 2.1, 22);
+      score -= Math.min(dg.penalty * 2.2, 24);
     }
-    if (tasteProfile.abandonedGenreIds?.includes(g.id)) {
+
+    // Cautious abandonment genre nudge: gentle (-1.2) on 1 abandonment, stronger (-4) only if repeated
+    const abandonCount = tasteProfile.abandonedGenreCounts?.[g.id] || (tasteProfile.abandonedGenreIds?.includes(g.id) ? 1 : 0);
+    if (abandonCount >= 2) {
       score -= 4;
+    } else if (abandonCount === 1) {
+      score -= 1.2;
+    }
+  }
+
+  // 2b. Explicit "More Like This" / "Less Like This" neighbor similarity
+  if (tasteProfile.explicitFeedback?.length) {
+    for (const fb of tasteProfile.explicitFeedback) {
+      if (fb.contentId === itemId) continue;
+      if (!fb.genres?.length) continue;
+      const overlap = fb.genres.filter((gid) => resolvedGenreIds.includes(gid)).length;
+      if (overlap === 0) continue;
+      if (fb.action === 'more_like_this') {
+        score += Math.min(10, overlap * 3.5);
+      } else if (fb.action === 'less_like_this') {
+        score -= Math.min(10, overlap * 3.5);
+      }
     }
   }
 
@@ -1252,30 +1453,73 @@ export function scoreContentItemForUser(
     score += Math.min(16, bestClusterBoost);
   }
 
-  // 4. Unified Anime vs Animation vs Live-Action Affinity
+  // 4. Unified Anime vs Western Animation vs Live-Action Affinity
   const formatInfo = classifyContentFormatBucket(item);
   const animeAffinity = tasteProfile.formatBreakdown?.animeAffinityScore ?? 0;
+  const animInterest = tasteProfile.onboardingPreferences?.animationInterest;
   if (formatInfo.isConfirmedAnime) {
-    if (animeAffinity >= 35) score += 16;
-    else if (animeAffinity >= 15) score += 9;
-    else if (tasteProfile.onboardingPreferences?.includeAnime) score += 12;
-  } else if (formatInfo.bucket === 'western_animation' && (tasteProfile.formatBreakdown?.westernAnimationShare || 0) >= 0.2) {
-    score += 7;
+    if (animeAffinity >= 35) score += 18;
+    else if (animeAffinity >= 15) score += 10;
+    else if (tasteProfile.onboardingPreferences?.includeAnime) score += 13;
+  } else if (formatInfo.bucket === 'western_animation') {
+    if (animInterest === 'heavy' || (tasteProfile.formatBreakdown?.westernAnimationShare || 0) >= 0.2) score += 16;
+    else if (animInterest === 'some') score += 8;
+    else if (animInterest === 'none') score -= 12;
   }
 
   // 5. Short-Term Mood Match
   if (tasteProfile.currentTaste?.genres?.length > 0 && resolvedGenres.some((g) => tasteProfile.currentTaste.genres.includes(g.name))) {
-    score += familiarMode ? 12 : 9;
+    score += familiarMode ? 11 : 8;
   }
 
-  // 6. Language & Era Affinity
-  if (item.originalLanguage && tasteProfile.weightedLanguages?.length) {
-    const langEntry = tasteProfile.weightedLanguages.find((l) => l.language === item.originalLanguage);
-    if (langEntry && langEntry.weight >= 30) {
-      score += Math.min(10, langEntry.weight * 0.1);
+  // 6. Country / Film Industry & Language Affinity
+  const itemCountries = extractCountryCodes(item);
+  if (itemCountries.length > 0 && tasteProfile.preferredCountries?.length) {
+    let bestCountryBoost = 0;
+    for (const cc of itemCountries) {
+      const entry = tasteProfile.preferredCountries.find((c) => c.code === cc);
+      if (entry && entry.weight >= 25) {
+        bestCountryBoost = Math.max(bestCountryBoost, (entry.weight / 100) * 18);
+      }
+    }
+    // Check explicit African cinema affinity boost across partner nations
+    if (
+      bestCountryBoost < 12 &&
+      tasteProfile.preferredIndustries?.includes('african') &&
+      itemCountries.some((c) => AFRICAN_COUNTRY_CODES.has(c))
+    ) {
+      bestCountryBoost = Math.max(bestCountryBoost, 14);
+    }
+    score += bestCountryBoost;
+
+    if (tasteProfile.dislikedCountryCodes?.some((cc) => itemCountries.includes(cc))) {
+      score -= 6;
     }
   }
 
+  if (item.originalLanguage && tasteProfile.weightedLanguages?.length) {
+    const langEntry = tasteProfile.weightedLanguages.find((l) => l.language === item.originalLanguage);
+    if (langEntry && langEntry.weight >= 25) {
+      score += Math.min(11, langEntry.weight * 0.11);
+    }
+  }
+
+  // 6b. Content Style / Thematic Keyword Match (lightweight)
+  const thematicHints = [
+    ...(tasteProfile.contentStyles || []),
+    ...(tasteProfile.synthesizedInsights?.thematicTraits || [])
+  ];
+  if (thematicHints.length > 0 && item.overview) {
+    const ov = item.overview.toLowerCase();
+    let styleHits = 0;
+    for (const hint of thematicHints) {
+      const tokens = hint.toLowerCase().split(/[\s&/,-]+/).filter((t) => t.length >= 4);
+      if (tokens.some((tok) => ov.includes(tok))) styleHits++;
+    }
+    score += Math.min(7, styleHits * 2.2);
+  }
+
+  // 6c. Release Era Affinity
   const yr = item.year || (item.releaseDate ? parseInt(item.releaseDate.slice(0, 4), 10) : NaN);
   if (!isNaN(yr) && tasteProfile.preferredDecades?.length) {
     const dec = `${Math.floor(yr / 10) * 10}s`;
@@ -1299,14 +1543,29 @@ export function scoreContentItemForUser(
     if (item.type === 'tv' && movieRatio < 0.35) score += 4;
   }
 
-  // 8. My List boost & Exploratory hidden-gem boost
+  // 8. My List boost & Popular-vs-Niche Balance (allows strong lesser-known matches to outrank blockbusters!)
   if (tasteProfile.savedTitles?.includes(item.id) || (itemId && tasteProfile.savedTitles?.includes(itemId))) {
     score += 12;
   }
-  if (exploratoryMode && matchedTopGenreCount === 0 && (item.rating || 0) >= 7.6) {
-    score += 11; // Surface high-quality adjacent discovery
-  } else if (exploratoryMode && (item.voteCount || 0) >= 120 && (item.voteCount || 0) <= 3500 && (item.rating || 0) >= 7.5) {
-    score += 8; // Hidden gem lift
+
+  score += computePopularityBalanceBonus(
+    item.voteCount,
+    item.rating,
+    tasteProfile.popularityPreference ?? (exploratoryMode ? 32 : familiarMode ? 75 : 55)
+  );
+
+  if (exploratoryMode && matchedTopGenreCount === 0 && (item.rating || 0) >= 7.5) {
+    score += 10; // Surface high-quality adjacent discovery
+  } else if (exploratoryMode && (item.voteCount || 0) >= 80 && (item.voteCount || 0) <= 3500 && (item.rating || 0) >= 7.4) {
+    score += 7; // Hidden gem lift
+  }
+
+  // 8b. Optional server-cached intelligence rank boost (bounded, strictly verified candidate IDs only)
+  if (cachedRankHints && cachedRankHints.size > 0) {
+    const hint = cachedRankHints.get(`${item.type}:${itemId}`);
+    if (typeof hint === 'number' && Number.isFinite(hint)) {
+      score += Math.min(18, Math.max(-12, hint));
+    }
   }
 
   // 9. Deterministic subtle freshness jitter + Exposure Penalty (profile-scoped compound key)
@@ -1342,7 +1601,8 @@ export function scoreContentForUser(
   };
 }
 
-// Adaptive Netflix-Inspired HomePage Blueprint Planner
+// Adaptive HomePage Blueprint Planner — 11 Distinct Preference-Driven Categories
+// + Preserved Anime & Western Animation Categories (zero duplicate rows, strict cross-row dedupe)
 export function selectPersonalizedRails(params: {
   tasteProfile: TasteProfile;
   profileName?: string;
@@ -1353,7 +1613,11 @@ export function selectPersonalizedRails(params: {
   highRatedPicks: ContentItem[];
   upcomingItems: ContentItem[];
   animeItems?: ContentItem[];
+  westernAnimationItems?: ContentItem[];
+  internationalItems?: ContentItem[];
+  newReleasesItems?: ContentItem[];
   becauseAnchors?: Array<{ anchor: ContentItem; similarItems: ContentItem[] }>;
+  cachedRankHints?: Map<string, number>;
 }): PersonalizedRailSection[] {
   const {
     tasteProfile,
@@ -1365,7 +1629,11 @@ export function selectPersonalizedRails(params: {
     highRatedPicks,
     upcomingItems,
     animeItems = [],
-    becauseAnchors = []
+    westernAnimationItems = [],
+    internationalItems = [],
+    newReleasesItems = [],
+    becauseAnchors = [],
+    cachedRankHints
   } = params;
 
   const sections: PersonalizedRailSection[] = [];
@@ -1379,7 +1647,13 @@ export function selectPersonalizedRails(params: {
     candidates: ContentItem[],
     limit = 15,
     surface = 'rail',
-    options?: { allowWatched?: boolean; lambda?: number; preserveOrder?: boolean }
+    options?: {
+      allowWatched?: boolean;
+      lambda?: number;
+      preserveOrder?: boolean;
+      minItems?: number;
+      customScore?: (it: ContentItem, baseScore: number) => number;
+    }
   ): ContentItem[] => {
     const filtered: Array<{ item: ContentItem; score: number }> = [];
     const localSeen = new Set<string>();
@@ -1389,14 +1663,19 @@ export function selectPersonalizedRails(params: {
       const key = itemKey(it);
       if (localSeen.has(key) || usedKeys.has(key) || pageSeenKeys.has(key)) continue;
       if (tasteProfile.notInterestedTitles?.includes(it.id)) continue;
+      if (it.tmdbId && tasteProfile.notInterestedTitles?.includes(it.tmdbId)) continue;
       if (!options?.allowWatched && watchedKeys.has(key)) continue;
 
       localSeen.add(key);
-      filtered.push({
-        item: it,
-        score: options?.preserveOrder ? 100 - filtered.length : scoreContentItemForUser(it, tasteProfile, surface)
-      });
+      const base = options?.preserveOrder
+        ? 100 - filtered.length
+        : scoreContentItemForUser(it, tasteProfile, surface, cachedRankHints);
+      const finalScore = options?.customScore ? options.customScore(it, base) : base;
+      filtered.push({ item: it, score: finalScore });
     }
+
+    const minNeeded = options?.minItems ?? 3;
+    if (filtered.length < minNeeded) return [];
 
     const ordered = options?.preserveOrder
       ? filtered.slice(0, limit).map((x) => x.item)
@@ -1419,11 +1698,14 @@ export function selectPersonalizedRails(params: {
     ...highRatedPicks,
     ...trendingItems,
     ...topRatedItems,
+    ...internationalItems,
+    ...newReleasesItems,
     ...animeItems,
+    ...westernAnimationItems,
     ...genrePools.flatMap((gp) => gp.items)
   ];
 
-  // 1. Continue Watching (always prioritized when in progress)
+  // 0. Continue Watching (always prioritized when in progress)
   if (continueItems.length > 0) {
     continueItems.forEach((c) => {
       usedKeys.add(itemKey(c));
@@ -1440,173 +1722,319 @@ export function selectPersonalizedRails(params: {
     });
   }
 
-  // 2. Unified Top Picks For [Profile]
+  // 1. Recommended For You (unified Movies + TV + Anime)
   if (hasPersonalSignals && masterCandidatePool.length > 0) {
-    const topForYou = pickDiverseUnused(masterCandidatePool, 16, 'top_picks', { lambda: 0.74 });
-    if (topForYou.length >= 4) {
+    const recItems = pickDiverseUnused(masterCandidatePool, 16, 'recommended_for_you', { lambda: 0.72, minItems: 3 });
+    if (recItems.length >= 3) {
       sections.push({
-        id: 'top_picks_for_you',
-        railType: 'top_picks',
-        title: profileName ? `Top Picks For ${profileName}` : 'Top Picks For You',
-        subtitle: 'Unified recommendations ranked across your movies, series, and anime history',
-        items: topForYou,
+        id: 'recommended_for_you',
+        railType: 'recommended_for_you',
+        title: profileName ? `Recommended For ${profileName}` : 'Recommended For You',
+        subtitle: 'Tailored across your viewing history, ratings, and saved preferences',
+        items: recItems,
         variant: 'poster',
-        confidenceScore: 0.97,
-        reasonTag: 'For Your Taste'
+        confidenceScore: 0.98,
+        reasonTag: 'For You'
       });
     }
   }
 
-  // 3. Because You Watched / Loved [Anchor]
+  // 2. Because You Watched [Anchor]
   if (hasPersonalSignals && becauseAnchors.length > 0) {
     for (const entry of becauseAnchors.slice(0, 2)) {
       const anchorItems = pickDiverseUnused(entry.similarItems, 14, `because_${entry.anchor.id}`, {
-        lambda: 0.75
+        lambda: 0.74,
+        minItems: 3
       });
-      if (anchorItems.length >= 4) {
+      if (anchorItems.length >= 3) {
         sections.push({
           id: `because_watched_${entry.anchor.id}`,
           railType: 'because_you_watched',
-          title: `Because You Loved ${entry.anchor.title}`,
-          subtitle: 'Selected for similar storytelling DNA, pacing, and tone',
+          title: `Because You Watched ${entry.anchor.title}`,
+          subtitle: 'Similar storytelling, pacing, and tone',
           items: anchorItems,
           variant: 'landscape',
-          confidenceScore: 0.94,
+          confidenceScore: 0.95,
           reasonTag: entry.anchor.type === 'tv' ? 'Series Match' : 'Film Match'
         });
       }
     }
   }
 
-  // 4. Unified Anime Films & Series Spotlight (when confirmed anime signals or onboarding exist)
+  // 3. Your Kind of Movies (strictly movies)
+  if (hasPersonalSignals) {
+    const movieCandidates = masterCandidatePool.filter((it) => it && it.type === 'movie');
+    const yourMovies = pickDiverseUnused(movieCandidates, 15, 'your_movies', { lambda: 0.7, minItems: 3 });
+    if (yourMovies.length >= 3) {
+      sections.push({
+        id: 'your_kind_of_movies',
+        railType: 'your_movies',
+        title: 'Your Kind of Movies',
+        subtitle: 'Feature films chosen around your genres, eras, and favourite industries',
+        items: yourMovies,
+        variant: 'poster',
+        confidenceScore: 0.94,
+        seeAllPath: '/movies'
+      });
+    }
+  }
+
+  // 4. Your Kind of TV (strictly TV series)
+  if (hasPersonalSignals) {
+    const tvCandidates = masterCandidatePool.filter((it) => it && it.type === 'tv');
+    const yourTV = pickDiverseUnused(tvCandidates, 15, 'your_tv', { lambda: 0.7, minItems: 3 });
+    if (yourTV.length >= 3) {
+      sections.push({
+        id: 'your_kind_of_tv',
+        railType: 'your_tv',
+        title: 'Your Kind of TV',
+        subtitle: 'Binge-worthy series tuned to your storytelling tastes',
+        items: yourTV,
+        variant: 'landscape',
+        confidenceScore: 0.94,
+        seeAllPath: '/tv'
+      });
+    }
+  }
+
+  // PRESERVED: Anime Films & Series For You
   const animeAffinity = tasteProfile.formatBreakdown?.animeAffinityScore ?? 0;
-  if (hasPersonalSignals && (animeAffinity >= 18 || tasteProfile.onboardingPreferences?.includeAnime)) {
-    const animeCandidates = masterCandidatePool.filter((it) => classifyContentFormatBucket(it).isConfirmedAnime);
-    const animeRow = pickDiverseUnused(animeCandidates, 15, 'anime_unified', { lambda: 0.7 });
-    if (animeRow.length >= 4) {
+  if (hasPersonalSignals && (animeAffinity >= 15 || tasteProfile.onboardingPreferences?.includeAnime || tasteProfile.onboardingPreferences?.animationInterest === 'heavy')) {
+    const animeCandidates = [...animeItems, ...masterCandidatePool].filter((it) => it && classifyContentFormatBucket(it).isConfirmedAnime);
+    const animeRow = pickDiverseUnused(animeCandidates, 15, 'anime_unified', { lambda: 0.7, minItems: 3 });
+    if (animeRow.length >= 3) {
       sections.push({
         id: 'anime_for_your_taste',
         railType: 'anime',
         title: 'Anime Films & Series For You',
-        subtitle: 'Confirmed Japanese animation tailored to your unified taste signals',
+        subtitle: 'Japanese animation tailored to your taste',
         items: animeRow,
         variant: 'poster',
         confidenceScore: 0.93,
-        reasonTag: 'Anime Match',
+        reasonTag: 'Anime',
         seeAllPath: '/discover?genreId=16'
       });
     }
   }
 
-  // 5. Multi-Interest Cluster Spotlight & Short-Term Mood Rail
-  if (hasPersonalSignals && tasteProfile.interestClusters && tasteProfile.interestClusters.length > 0) {
-    for (const cluster of tasteProfile.interestClusters.slice(0, 2)) {
-      const clusterCandidates = masterCandidatePool.filter((it) => {
-        const gids = extractGenreIds(it);
-        return cluster.genreIds.some((gid) => gids.includes(gid));
+  // PRESERVED: Western Animation Picks (when animation signals or family/animation onboarding exist)
+  const westernAnimShare = tasteProfile.formatBreakdown?.westernAnimationShare ?? 0;
+  const wantsWesternAnim =
+    westernAnimShare >= 0.12 ||
+    tasteProfile.onboardingPreferences?.animationInterest === 'some' ||
+    tasteProfile.onboardingPreferences?.animationInterest === 'heavy' ||
+    tasteProfile.favoriteGenres.some((g) => g.genreId === 16 && g.score >= 10);
+  if (hasPersonalSignals && wantsWesternAnim) {
+    const westernCandidates = [...westernAnimationItems, ...masterCandidatePool].filter(
+      (it) => it && classifyContentFormatBucket(it).bucket === 'western_animation'
+    );
+    const westernRow = pickDiverseUnused(westernCandidates, 14, 'western_animation', { lambda: 0.7, minItems: 3 });
+    if (westernRow.length >= 3) {
+      sections.push({
+        id: 'animation_picks_for_you',
+        railType: 'western_animation',
+        title: 'Animation Picks For You',
+        subtitle: 'Animated films and series matched to your profile',
+        items: westernRow,
+        variant: 'landscape',
+        confidenceScore: 0.91,
+        reasonTag: 'Animation',
+        seeAllPath: '/discover?genreId=16'
       });
-      const clusterItems = pickDiverseUnused(clusterCandidates, 14, `cluster_${cluster.id}`, { lambda: 0.68 });
-      if (clusterItems.length >= 4) {
-        sections.push({
-          id: cluster.id,
-          railType: cluster.isShortTermMood ? 'mood' : 'cluster',
-          title: cluster.isShortTermMood ? `Fresh Mood: ${cluster.label}` : cluster.label,
-          subtitle: cluster.anchorTitles.length > 0
-            ? `Inspired by ${cluster.anchorTitles.slice(0, 2).join(' & ')}`
-            : 'Curated from one of your active entertainment clusters',
-          items: clusterItems,
-          variant: cluster.isShortTermMood ? 'landscape' : 'poster',
-          confidenceScore: 0.9,
-          reasonTag: cluster.isShortTermMood ? 'Recent Vibe' : 'Taste Cluster'
-        });
-      }
     }
   }
 
-  // 6. Tonight's Cinematic Picks (Trending Taste-Weighted)
-  const tonightPicks = pickDiverseUnused(trendingItems, 14, 'tonights_picks', {
+  // 5. Trending in Your Taste
+  const trendingInTaste = pickDiverseUnused(trendingItems, 14, 'trending_in_taste', {
     allowWatched: !hasPersonalSignals,
-    lambda: 0.7
+    lambda: 0.7,
+    minItems: 3
   });
-  if (tonightPicks.length >= 4) {
+  if (trendingInTaste.length >= 3) {
     sections.push({
-      id: 'tonights_picks',
-      title: "Tonight's Cinematic Picks",
-      subtitle: 'High-momentum premieres and trending stories ranked for you',
-      items: tonightPicks,
+      id: 'trending_in_your_taste',
+      railType: 'trending_in_taste',
+      title: hasPersonalSignals ? 'Trending in Your Taste' : 'Trending Right Now',
+      subtitle: hasPersonalSignals
+        ? 'Popular titles right now that fit what you enjoy'
+        : 'High-momentum movies and series audiences are watching',
+      items: trendingInTaste,
       variant: 'landscape',
-      confidenceScore: 0.88,
-      reasonTag: 'Trending Now'
+      confidenceScore: 0.9,
+      reasonTag: 'Trending'
     });
   }
 
-  // 7. Deep-Dive Genre Rails (if not already covered by clusters)
-  if (hasPersonalSignals && tasteProfile.favoriteGenres.length > 0) {
-    for (const fg of tasteProfile.favoriteGenres.slice(0, 2)) {
-      const pool = genrePools.find(
-        (p) => p.genreId === fg.genreId || p.genreName.toLowerCase() === fg.genreName.toLowerCase()
-      );
-      if (pool && pool.items.length >= 4) {
-        const genreItems = pickDiverseUnused(pool.items, 14, `genre_${fg.genreId}`, { lambda: 0.68 });
-        if (genreItems.length >= 4) {
-          sections.push({
-            id: `because_you_like_${fg.genreId}`,
-            title: `More in ${fg.genreName}`,
-            subtitle: `High-rated films and series in one of your signature genres`,
-            items: genreItems,
-            variant: fg.genreId === 878 || fg.genreId === 28 ? 'landscape' : 'poster',
-            confidenceScore: Math.min(0.74 + fg.score * 0.015, 0.92),
-            reasonTag: fg.genreName,
-            seeAllPath: `/discover?genreId=${fg.genreId}`
-          });
-        }
-      }
+  // 6. More Like Your Favourites
+  if (hasPersonalSignals) {
+    const topGenreIds = new Set(tasteProfile.favoriteGenres.slice(0, 3).map((g) => g.genreId));
+    const favMatches = masterCandidatePool.filter((it) => {
+      const gids = extractGenreIds(it);
+      return gids.some((gid) => topGenreIds.has(gid));
+    });
+    const moreLikeFavs = pickDiverseUnused(favMatches, 15, 'more_like_favorites', { lambda: 0.68, minItems: 3 });
+    if (moreLikeFavs.length >= 3) {
+      const topLabel = tasteProfile.favoriteGenres[0]?.genreName;
+      sections.push({
+        id: 'more_like_your_favourites',
+        railType: 'more_like_favorites',
+        title: 'More Like Your Favourites',
+        subtitle: topLabel
+          ? `Fresh picks rooted in ${topLabel} and your highest-rated titles`
+          : 'Fresh picks inspired by titles you loved and saved',
+        items: moreLikeFavs,
+        variant: 'poster',
+        confidenceScore: 0.89
+      });
     }
   }
 
-  // 8. Critically Acclaimed Matches
-  const topRatedUnique = pickDiverseUnused(topRatedItems, 14, 'acclaimed_matches', {
-    allowWatched: !hasPersonalSignals,
-    lambda: 0.68
-  });
-  if (topRatedUnique.length >= 4) {
-    sections.push({
-      id: 'top_rated_masterpieces',
-      railType: 'acclaimed',
-      title: hasPersonalSignals ? 'Critically Acclaimed Matches' : 'Top Rated Masterpieces',
-      subtitle: 'Universal acclaim balanced with your taste preferences',
-      items: topRatedUnique,
-      variant: 'poster',
-      confidenceScore: 0.85,
-      seeAllPath: '/movies?sortBy=vote_average.desc'
-    });
-  }
-
-  // 9. Underrated Gems / Discovery Wildcards (Exploration budget)
+  // 7. Hidden Gems (promotes lesser-known strong matches!)
   const serendipity = tasteProfile.personalizationSettings?.serendipityLevel || 'standard';
   if (serendipity !== 'low') {
-    const hiddenGems = masterCandidatePool
-      .filter((it) => it && (it.rating || 0) >= 7.5 && (it.voteCount || 0) >= 120 && (it.voteCount || 0) <= 5500)
-      .sort((a, b) => scoreContentItemForUser(b, tasteProfile, 'gems') - scoreContentItemForUser(a, tasteProfile, 'gems'));
-    const hiddenUnique = pickDiverseUnused(hiddenGems, 14, 'hidden_gems', { lambda: 0.62 });
-    if (hiddenUnique.length >= 4) {
+    const hiddenPool = masterCandidatePool.filter(
+      (it) => it && (it.rating || 0) >= 7.2 && (it.voteCount || 0) >= 20 && (it.voteCount || 0) <= 5500
+    );
+    const hiddenGems = pickDiverseUnused(hiddenPool, 14, 'hidden_gems', {
+      lambda: 0.62,
+      minItems: 3,
+      customScore: (it, base) => {
+        const votes = it.voteCount || 500;
+        const obscurityBonus = votes <= 1500 ? 14 : votes <= 3500 ? 8 : 3;
+        return base + obscurityBonus;
+      }
+    });
+    if (hiddenGems.length >= 3) {
       sections.push({
         id: 'hidden_gems',
         railType: 'gems',
-        title: serendipity === 'high' ? 'Unexpected Gems & Wildcards' : 'Underrated Gems For You',
-        subtitle: 'Distinctive standouts just outside the mainstream charts',
-        items: hiddenUnique,
+        title: 'Hidden Gems',
+        subtitle: 'Lesser-known standouts worth discovering beyond the mainstream charts',
+        items: hiddenGems,
         variant: 'landscape',
-        confidenceScore: 0.82,
-        reasonTag: 'Discovery Pick'
+        confidenceScore: 0.87,
+        reasonTag: 'Discovery'
       });
     }
   }
 
-  // 10. Coming Soon & Anticipated
+  // 8. International Discoveries
+  const intlCandidates = [...internationalItems, ...masterCandidatePool].filter((it) => it && isInternationalItem(it));
+  const intlRow = pickDiverseUnused(intlCandidates, 14, 'international', {
+    lambda: 0.65,
+    minItems: 3,
+    customScore: (it, base) => {
+      const codes = extractCountryCodes(it);
+      const preferredHit = tasteProfile.preferredCountries?.some(
+        (c) => c.code !== 'US' && c.weight >= 30 && codes.includes(c.code)
+      );
+      return base + (preferredHit ? 10 : 0);
+    }
+  });
+  if (intlRow.length >= 3) {
+    sections.push({
+      id: 'international_discoveries',
+      railType: 'international',
+      title: 'International Discoveries',
+      subtitle: 'Standout films and series from around the world',
+      items: intlRow,
+      variant: 'poster',
+      confidenceScore: 0.86,
+      reasonTag: 'Global Cinema'
+    });
+  }
+
+  // 9. New Releases You May Like
+  const currentYear = new Date().getFullYear();
+  const newCandidates = [...newReleasesItems, ...masterCandidatePool].filter((it) => {
+    const yr = it.year || (it.releaseDate ? parseInt(it.releaseDate.slice(0, 4), 10) : 0);
+    return yr >= currentYear - 1;
+  });
+  const newRow = pickDiverseUnused(newCandidates, 14, 'new_releases', {
+    lambda: 0.72,
+    minItems: 3
+  });
+  if (newRow.length >= 3) {
+    sections.push({
+      id: 'new_releases_you_may_like',
+      railType: 'new_releases',
+      title: 'New Releases You May Like',
+      subtitle: 'Recent premieres matched to your taste',
+      items: newRow,
+      variant: 'poster',
+      confidenceScore: 0.85,
+      reasonTag: 'New'
+    });
+  }
+
+  // 10. Continue Exploring (interest clusters or secondary signature genres)
+  if (hasPersonalSignals) {
+    const cluster = tasteProfile.interestClusters?.[1] || tasteProfile.interestClusters?.[0];
+    const secondaryGenre = tasteProfile.favoriteGenres[1] || tasteProfile.favoriteGenres[0];
+    const exploreCandidates = cluster
+      ? masterCandidatePool.filter((it) => cluster.genreIds.some((gid) => extractGenreIds(it).includes(gid)))
+      : secondaryGenre
+      ? genrePools.find((gp) => gp.genreId === secondaryGenre.genreId)?.items || masterCandidatePool
+      : masterCandidatePool;
+    const exploreRow = pickDiverseUnused(exploreCandidates, 14, 'continue_exploring', { lambda: 0.65, minItems: 3 });
+    if (exploreRow.length >= 3) {
+      sections.push({
+        id: 'continue_exploring',
+        railType: 'continue_exploring',
+        title: 'Continue Exploring',
+        subtitle: cluster
+          ? `Go deeper into ${cluster.label}`
+          : secondaryGenre
+          ? `More worlds in ${secondaryGenre.genreName}`
+          : 'Expand across your favourite storytelling styles',
+        items: exploreRow,
+        variant: 'landscape',
+        confidenceScore: 0.84
+      });
+    }
+  }
+
+  // 11. Discover Something Different (controlled cross-genre / cross-country bridge)
+  if (hasPersonalSignals) {
+    const primaryGenreIds = new Set(tasteProfile.favoriteGenres.slice(0, 2).map((g) => g.genreId));
+    const dominantCountry = tasteProfile.preferredCountries?.[0]?.code;
+    const differentCandidates = masterCandidatePool.filter((it) => {
+      if (!it || (it.rating || 0) < 7.0) return false;
+      const gids = extractGenreIds(it);
+      const countries = extractCountryCodes(it);
+      const outsidePrimaryGenre = gids.length > 0 && !gids.every((g) => primaryGenreIds.has(g));
+      const crossCountry = dominantCountry ? countries.some((c) => c !== dominantCountry) : isInternationalItem(it);
+      return outsidePrimaryGenre || crossCountry;
+    });
+    const diffRow = pickDiverseUnused(differentCandidates, 14, 'discover_different', {
+      lambda: 0.55,
+      minItems: 3,
+      customScore: (it, base) => {
+        const gids = extractGenreIds(it);
+        const isAdjacentBridge = gids.some((g) => primaryGenreIds.has(g)) && gids.some((g) => !primaryGenreIds.has(g));
+        const crossCountryBonus = isInternationalItem(it) && dominantCountry === 'US' ? 12 : 0;
+        return base + (isAdjacentBridge ? 10 : 0) + crossCountryBonus;
+      }
+    });
+    if (diffRow.length >= 3) {
+      sections.push({
+        id: 'discover_something_different',
+        railType: 'discover_different',
+        title: 'Discover Something Different',
+        subtitle: 'Fresh angles and cross-border picks connected to what you already enjoy',
+        items: diffRow,
+        variant: 'poster',
+        confidenceScore: 0.82,
+        reasonTag: 'Explore'
+      });
+    }
+  }
+
+  // Coming Soon & Anticipated (preserved slot for HomePage filtering)
   const upcomingUnique = pickDiverseUnused(upcomingItems, 14, 'upcoming', {
     allowWatched: true,
-    preserveOrder: true
+    preserveOrder: true,
+    minItems: 4
   });
   if (upcomingUnique.length >= 4) {
     sections.push({

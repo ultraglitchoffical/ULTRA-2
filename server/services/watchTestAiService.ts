@@ -2,6 +2,16 @@ import crypto from 'crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 import { ContentItem } from '../../src/types/index';
 import { GroundingSource, WatchTestPoolItem } from '../../src/types/community4k';
+import {
+  ALL_INTERNATIONAL_ORIGIN_COUNTRIES,
+  INTERNATIONAL_ORIGIN_COUNTRY_BUCKETS,
+  WatchTestRegion,
+  WatchTestRegionCounts,
+  classifyMovieRegion,
+  countMoviesByRegion,
+  matchesWatchTestRegion,
+  normalizeWatchTestRegion
+} from '../../src/utils/watchTestRegion';
 import { community4kStore } from './community4kStore';
 import { MIN_4K_POOL_RELEASE_DATE, MIN_4K_POOL_YEAR, isPost2016Movie, tmdbService } from './tmdbService';
 
@@ -70,6 +80,10 @@ export function enrichToWatchTestItem(
     genres: movie.genres || []
   });
   const restoration = community4kStore.getVerified4kRestoration(tmdbId);
+  const regionInfo = classifyMovieRegion({
+    productionCountries: movie.productionCountries,
+    originCountry: movie.originCountry
+  });
 
   return {
     id: movie.id,
@@ -85,6 +99,14 @@ export function enrichToWatchTestItem(
     genres: movie.genres || [],
     genreIds: movie.genreIds || [],
     popularity: movie.popularity,
+    originCountry: movie.originCountry,
+    productionCountries: movie.productionCountries,
+    originalLanguage: movie.originalLanguage,
+    regionClassification: regionInfo.classification,
+    primaryCountryCode: regionInfo.primaryCountryCode,
+    primaryCountryName: regionInfo.primaryCountryName,
+    isCoProduction: regionInfo.isCoProduction,
+    regionLabel: regionInfo.label,
     communitySummary: summary,
     isReported: reportedIds.has(tmdbId),
     isSeenByUser: userSeenIds.has(tmdbId),
@@ -314,7 +336,21 @@ export interface PickNextRandomParams {
   recentAvoidTitles: string[];
   genreId?: number;
   year?: number;
+  region?: WatchTestRegion;
   preferAi?: boolean;
+}
+
+function buildDiscoverOriginParam(region: WatchTestRegion, attempt: number): string | undefined {
+  if (region === 'hollywood') return 'US';
+  if (region === 'international') {
+    if (attempt === 0) {
+      // Sample a rotating regional cinema bucket so British, Korean, Japanese, Indian, Nigerian, European & Latin cinema are all surfaced
+      const bucket = INTERNATIONAL_ORIGIN_COUNTRY_BUCKETS[crypto.randomInt(0, INTERNATIONAL_ORIGIN_COUNTRY_BUCKETS.length)];
+      return bucket.join('|');
+    }
+    return ALL_INTERNATIONAL_ORIGIN_COUNTRIES.join('|');
+  }
+  return undefined;
 }
 
 export async function pickNextRandomUntestedMovie(params: PickNextRandomParams): Promise<{
@@ -327,6 +363,8 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
   sampledPage: number;
   maxPoolPages: number;
   maxPoolMovies: number;
+  region: WatchTestRegion;
+  regionCounts: WatchTestRegionCounts;
 }> {
   const {
     excludedIds,
@@ -337,19 +375,46 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
     year,
     preferAi = true
   } = params;
+  const region = normalizeWatchTestRegion(params.region);
 
   // Reject pre-2016 explicit year requests unless handled through AI Search 4K restorations
   if (year !== undefined && year < MIN_4K_POOL_YEAR) {
     const restorationSearch = await search4kRestorationsWithAiSearch({
-      query: `best ${year} movie 4K restoration`,
+      query: `best ${year} ${region === 'international' ? 'international ' : region === 'hollywood' ? 'American ' : ''}movie 4K restoration`,
       avoidTitles: recentAvoidTitles,
       maxResults: 6,
       reportedIds,
       userSeenIds
     });
 
-    const eligibleRestorations = restorationSearch.items.filter(
+    const enrichedCandidates = await Promise.all(
+      restorationSearch.items.map(async (item) => {
+        const meta = await tmdbService.getMovieCountryMetadata(item.tmdbId);
+        if (!meta) return item;
+        const info = classifyMovieRegion({
+          productionCountries: meta.productionCountries,
+          originCountry: meta.originCountry
+        });
+        return {
+          ...item,
+          productionCountries: meta.productionCountries,
+          originCountry: meta.originCountry,
+          originalLanguage: item.originalLanguage || meta.originalLanguage,
+          regionClassification: info.classification,
+          primaryCountryCode: info.primaryCountryCode,
+          primaryCountryName: info.primaryCountryName,
+          isCoProduction: info.isCoProduction,
+          regionLabel: info.label
+        };
+      })
+    );
+
+    const eligibleYear = enrichedCandidates.filter(
       (item) => item.year === year && !excludedIds.has(item.tmdbId)
+    );
+    const regionCounts = countMoviesByRegion(eligibleYear);
+    const eligibleRestorations = eligibleYear.filter((item) =>
+      matchesWatchTestRegion(item.regionClassification, region)
     );
 
     return {
@@ -363,13 +428,16 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
       aiNote: restorationSearch.note,
       sampledPage: 1,
       maxPoolPages: MAX_POOL_PAGES,
-      maxPoolMovies: MAX_POOL_MOVIES
+      maxPoolMovies: MAX_POOL_MOVIES,
+      region,
+      regionCounts
     };
   }
 
   const client = preferAi ? getGeminiClient() : null;
   const sortMode = DISCOVER_SORT_MODES[crypto.randomInt(0, DISCOVER_SORT_MODES.length)];
-  const fallbackRandomPage = crypto.randomInt(1, 251);
+  const fallbackRandomPage =
+    region === 'international' ? crypto.randomInt(1, 100) : crypto.randomInt(1, 251);
 
   let aiUsed = false;
   let aiNote: string | undefined;
@@ -383,11 +451,18 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
       const yearContext = year
         ? `Release year constraint: ${year}.`
         : `Release dates MUST be strictly from ${MIN_4K_POOL_YEAR} to present ONLY (2016+). Do NOT suggest any movie released before 2016.`;
+      const regionContext =
+        region === 'hollywood'
+          ? 'Production region constraint: HOLLYWOOD ONLY — suggest exclusively US-produced feature films (United States production company/country).'
+          : region === 'international'
+          ? 'Production region constraint: INTERNATIONAL ONLY — suggest exclusively films primarily produced OUTSIDE the United States (e.g., British, South Korean, Japanese, Indian, Nigerian, French, German, Chinese, Spanish, Italian, Brazilian, Mexican, Nordic, Canadian, or Australian cinema).'
+          : 'Production region: ALL REGIONS — include a balanced mix of Hollywood and international cinema (British, Korean, Japanese, Indian, Nigerian, European, Latin American, etc.), not predominantly US films.';
       const avoidListText = recentAvoidTitles.slice(0, 25).join(', ') || 'None';
 
       const prompt = [
         `Random seed: ${entropySeed}.`,
         'Select 6 distinct, real feature films worth testing for 4K playback availability.',
+        regionContext,
         genreContext,
         yearContext,
         `Do NOT suggest any of these already-reported or seen titles: ${avoidListText}.`,
@@ -403,7 +478,7 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
             contents: prompt,
             config: {
               systemInstruction:
-                `You are a cinema curator assisting a 4K stream discovery queue. Suggest ONLY real feature films released from ${MIN_4K_POOL_YEAR} to the present (never pre-2016). Return brief 1-sentence reasons why each is a strong 4K test candidate.`,
+                `You are a cinema curator assisting a 4K stream discovery queue. Suggest ONLY real feature films released from ${MIN_4K_POOL_YEAR} to the present (never pre-2016). Strictly honor the requested production-country region constraint. Return brief 1-sentence reasons why each is a strong 4K test candidate.`,
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -451,7 +526,10 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
     aiNote = 'GEMINI_API_KEY is not configured; using randomized 2016–present TMDB 10,000-movie pool sampling.';
   }
 
-  // Resolve AI-proposed titles via TMDB search & strictly enforce 2016+ (or already AI-Search-verified restoration)
+  // Track eligible candidates across regions for honest regionCounts reporting
+  const observedForCounts = new Map<number, ReturnType<typeof classifyMovieRegion>['classification']>();
+
+  // Resolve AI-proposed titles via TMDB search & strictly enforce 2016+ + production-country region
   if (aiSuggestion?.suggestedTitles && Array.isArray(aiSuggestion.suggestedTitles)) {
     const shuffledSuggestions = shuffleArray(aiSuggestion.suggestedTitles).slice(0, 6);
     const searchResults = await Promise.all(
@@ -467,7 +545,17 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
             if (year && item.year !== year) return false;
             return true;
           });
-          return match ? { item: match, reason: entry.reason } : null;
+          if (!match) return null;
+          const [enriched] = await tmdbService.enrichMoviesWithCountryMetadata([match], 1);
+          const regionInfo = classifyMovieRegion({
+            productionCountries: enriched.productionCountries,
+            originCountry: enriched.originCountry
+          });
+          observedForCounts.set(enriched.tmdbId || enriched.id, regionInfo.classification);
+          if (!matchesWatchTestRegion(regionInfo.classification, region)) {
+            return null;
+          }
+          return { item: enriched, reason: entry.reason };
         } catch {
           return null;
         }
@@ -492,8 +580,14 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
   const poolMatches: ContentItem[] = [];
   const triedPages = new Set<number>();
 
-  for (let attempt = 0; attempt < 4; attempt++) {
-    let pageToTry = attempt === 0 ? initialTargetPage : crypto.randomInt(1, MAX_POOL_PAGES + 1);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const withOriginCountry = buildDiscoverOriginParam(region, attempt);
+    let pageToTry =
+      attempt === 0 && region === 'all'
+        ? initialTargetPage
+        : region === 'international'
+        ? crypto.randomInt(1, attempt === 0 ? 45 : 150)
+        : crypto.randomInt(1, MAX_POOL_PAGES + 1);
     while (triedPages.has(pageToTry) && triedPages.size < MAX_POOL_PAGES) {
       pageToTry = crypto.randomInt(1, MAX_POOL_PAGES + 1);
     }
@@ -504,38 +598,53 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
         genreId,
         year,
         sortBy: sortMode,
-        minVoteCount: genreId || year ? 10 : 25,
-        minReleaseDate: MIN_4K_POOL_RELEASE_DATE
+        minVoteCount: genreId || year || region === 'international' ? 5 : 25,
+        minReleaseDate: MIN_4K_POOL_RELEASE_DATE,
+        withOriginCountry
       },
       pageToTry
     );
 
+    let activeResult = poolResult;
     if (poolResult.totalPages < pageToTry && poolResult.totalPages >= 1) {
       const clampedPage = crypto.randomInt(1, poolResult.totalPages + 1);
-      const retryResult = await tmdbService.discoverMoviePool(
+      activeResult = await tmdbService.discoverMoviePool(
         {
           genreId,
           year,
           sortBy: sortMode,
-          minVoteCount: genreId || year ? 5 : 25,
-          minReleaseDate: MIN_4K_POOL_RELEASE_DATE
+          minVoteCount: genreId || year || region === 'international' ? 2 : 25,
+          minReleaseDate: MIN_4K_POOL_RELEASE_DATE,
+          withOriginCountry
         },
         clampedPage
       );
-      sampledPage = retryResult.page;
-      const fresh = retryResult.items.filter(
-        (m) => !excludedIds.has(m.tmdbId || m.id) && isPost2016Movie(m)
-      );
-      poolMatches.push(...shuffleArray(fresh));
-      if (poolMatches.length >= 6) break;
-    } else {
-      sampledPage = poolResult.page;
-      const fresh = poolResult.items.filter(
-        (m) => !excludedIds.has(m.tmdbId || m.id) && isPost2016Movie(m)
-      );
-      poolMatches.push(...shuffleArray(fresh));
-      if (poolMatches.length >= 6) break;
     }
+
+    sampledPage = activeResult.page;
+    const rawFresh = shuffleArray(
+      activeResult.items.filter(
+        (m) => !excludedIds.has(m.tmdbId || m.id) && isPost2016Movie(m)
+      )
+    );
+
+    // Enrich candidate slice with real TMDB production_countries (cached 7 days)
+    const sliceToInspect = rawFresh.slice(0, 14);
+    const enrichedSlice = await tmdbService.enrichMoviesWithCountryMetadata(sliceToInspect, 7);
+
+    for (const candidate of enrichedSlice) {
+      const id = candidate.tmdbId || candidate.id;
+      const info = classifyMovieRegion({
+        productionCountries: candidate.productionCountries,
+        originCountry: candidate.originCountry
+      });
+      observedForCounts.set(id, info.classification);
+      if (matchesWatchTestRegion(info.classification, region)) {
+        poolMatches.push(candidate);
+      }
+    }
+
+    if (poolMatches.length >= 6) break;
   }
 
   const seenInBatch = new Set<number>();
@@ -571,6 +680,18 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
     );
   }
 
+  const regionCounts: WatchTestRegionCounts = {
+    all: observedForCounts.size,
+    hollywood: 0,
+    international: 0,
+    unknown: 0
+  };
+  for (const cls of observedForCounts.values()) {
+    if (cls === 'hollywood') regionCounts.hollywood++;
+    else if (cls === 'international') regionCounts.international++;
+    else regionCounts.unknown++;
+  }
+
   const primaryPick = combinedQueue[0] || null;
   const upcomingQueue = combinedQueue
     .slice(1, 7)
@@ -579,13 +700,20 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
   const selectionSource: 'gemini_ai_tmdb' | 'tmdb_random_pool' =
     primaryPick?.source === 'gemini_ai_tmdb' ? 'gemini_ai_tmdb' : 'tmdb_random_pool';
 
+  const regionPhrase =
+    region === 'hollywood'
+      ? 'Hollywood (US production)'
+      : region === 'international'
+      ? 'International (non-US primary production)'
+      : 'All Regions';
+
   const aiRationale = primaryPick
     ? selectionSource === 'gemini_ai_tmdb'
       ? primaryPick.reason ||
         aiSuggestion?.summaryNote ||
-        `Selected by Gemini AI + TMDB (2016–present only) from untested titles outside your seen and community-reported history.`
-      : `Drawn randomly from 2016–present TMDB catalog page ${sampledPage} of ${MAX_POOL_PAGES} (up to 10,000 movies), skipping already-reported and seen titles.`
-    : 'No additional untested 2016–present movies matched the current filters. Try widening genre or year filters.';
+        `Selected by Gemini AI + TMDB (${regionPhrase}, 2016–present only) from untested titles outside your seen and community-reported history.`
+      : `Drawn randomly from ${regionPhrase} · 2016–present TMDB catalog page ${sampledPage} of ${MAX_POOL_PAGES}, skipping already-reported and seen titles.`
+    : `No additional untested 2016–present movies matched ${regionPhrase} with the current filters. Try widening region, genre, or year filters.`;
 
   return {
     movie: primaryPick ? enrichToWatchTestItem(primaryPick.item, reportedIds, userSeenIds) : null,
@@ -596,6 +724,8 @@ export async function pickNextRandomUntestedMovie(params: PickNextRandomParams):
     aiNote,
     sampledPage,
     maxPoolPages: MAX_POOL_PAGES,
-    maxPoolMovies: MAX_POOL_MOVIES
+    maxPoolMovies: MAX_POOL_MOVIES,
+    region,
+    regionCounts
   };
 }

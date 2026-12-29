@@ -42,6 +42,15 @@ export const TMDB_GENRE_NAMES: Record<number, string> = {
   10768: 'War & Politics'
 };
 
+// Explicit architectural gate: Recombee remains paused during the ULTRA+ Personalisation v2 transition.
+export const RECOMBEE_STATUS = {
+  paused: true,
+  active: false,
+  reason: 'Temporarily paused — ULTRA+ uses the hybrid local ranking + server-cached intelligence engine.'
+} as const;
+
+export const RECOMBEE_PAUSED = true;
+
 export const LANGUAGE_LABELS: Record<string, string> = {
   en: 'English',
   ja: 'Japanese',
@@ -60,8 +69,90 @@ export const LANGUAGE_LABELS: Record<string, string> = {
   da: 'Danish',
   no: 'Norwegian',
   pl: 'Polish',
-  ru: 'Russian'
+  ru: 'Russian',
+  yo: 'Yoruba',
+  ig: 'Igbo',
+  ha: 'Hausa',
+  sw: 'Swahili',
+  zu: 'Zulu',
+  ar: 'Arabic',
+  ta: 'Tamil',
+  te: 'Telugu'
 };
+
+export const COUNTRY_LABELS: Record<string, string> = {
+  US: 'United States',
+  GB: 'United Kingdom',
+  CA: 'Canada',
+  AU: 'Australia',
+  NZ: 'New Zealand',
+  IE: 'Ireland',
+  KR: 'South Korea',
+  JP: 'Japan',
+  IN: 'India',
+  NG: 'Nigeria',
+  ZA: 'South Africa',
+  GH: 'Ghana',
+  KE: 'Kenya',
+  EG: 'Egypt',
+  FR: 'France',
+  DE: 'Germany',
+  ES: 'Spain',
+  IT: 'Italy',
+  SE: 'Sweden',
+  DK: 'Denmark',
+  NO: 'Norway',
+  CN: 'China',
+  HK: 'Hong Kong',
+  TW: 'Taiwan',
+  TH: 'Thailand',
+  TR: 'Turkey',
+  BR: 'Brazil',
+  MX: 'Mexico',
+  AR: 'Argentina',
+  PL: 'Poland',
+  BE: 'Belgium',
+  NL: 'Netherlands'
+};
+
+export interface FilmIndustryPreset {
+  id: string;
+  label: string;
+  regionLabel: string;
+  countries: string[];
+  languages: string[];
+}
+
+export const FILM_INDUSTRY_PRESETS: FilmIndustryPreset[] = [
+  { id: 'hollywood', label: 'Hollywood / US', regionLabel: 'North America', countries: ['US'], languages: ['en'] },
+  { id: 'british', label: 'British TV & Film', regionLabel: 'United Kingdom', countries: ['GB'], languages: ['en'] },
+  { id: 'korean', label: 'Korean Cinema & K-Drama', regionLabel: 'South Korea', countries: ['KR'], languages: ['ko'] },
+  { id: 'japanese', label: 'Japanese Film & Anime', regionLabel: 'Japan', countries: ['JP'], languages: ['ja'] },
+  { id: 'nollywood', label: 'Nollywood / Nigerian', regionLabel: 'Nigeria', countries: ['NG'], languages: ['en', 'yo', 'ig', 'ha'] },
+  { id: 'african', label: 'African Cinema', regionLabel: 'Africa', countries: ['NG', 'ZA', 'GH', 'KE', 'EG'], languages: ['en', 'sw', 'zu', 'ar'] },
+  { id: 'indian', label: 'Indian / Bollywood', regionLabel: 'India', countries: ['IN'], languages: ['hi', 'ta', 'te'] },
+  { id: 'european', label: 'European Arthouse', regionLabel: 'Europe', countries: ['FR', 'DE', 'IT', 'ES'], languages: ['fr', 'de', 'it', 'es'] },
+  { id: 'nordic', label: 'Nordic Noir', regionLabel: 'Scandinavia', countries: ['SE', 'DK', 'NO'], languages: ['sv', 'da', 'no'] },
+  { id: 'east_asian', label: 'Chinese & Hong Kong', regionLabel: 'East Asia', countries: ['CN', 'HK', 'TW'], languages: ['zh', 'cn'] },
+  { id: 'latin_american', label: 'Latin American', regionLabel: 'Americas', countries: ['MX', 'BR', 'AR'], languages: ['es', 'pt'] }
+];
+
+export const CONTENT_STYLE_OPTIONS = [
+  'Slow-Burn',
+  'Fast-Paced',
+  'Cerebral & Thoughtful',
+  'Gritty & Grounded',
+  'Dark & Atmospheric',
+  'Feel-Good & Warm',
+  'Epic Scale',
+  'Intimate Character Study',
+  'Witty & Satirical',
+  'Visually Striking',
+  'Edge-of-Your-Seat',
+  'Cozy & Comforting'
+] as const;
+
+export const AFRICAN_COUNTRY_CODES = new Set(['NG', 'ZA', 'GH', 'KE', 'EG', 'SN', 'MA', 'DZ', 'ET', 'TZ', 'UG', 'CM']);
 
 export type FormatBucket =
   | 'anime_movie'
@@ -69,6 +160,114 @@ export type FormatBucket =
   | 'western_animation'
   | 'live_action_movie'
   | 'live_action_tv';
+
+export function extractCountryCodes(item: {
+  originCountry?: string[];
+  productionCountries?: Array<{ iso_3166_1?: string; name?: string } | string>;
+  originalLanguage?: string;
+}): string[] {
+  const codes = new Set<string>();
+  if (Array.isArray(item.originCountry)) {
+    for (const c of item.originCountry) {
+      const code = String(c || '').trim().toUpperCase();
+      if (code.length === 2) codes.add(code);
+    }
+  }
+  if (Array.isArray(item.productionCountries)) {
+    for (const c of item.productionCountries) {
+      const raw = typeof c === 'string' ? c : c?.iso_3166_1;
+      const code = String(raw || '').trim().toUpperCase();
+      if (code.length === 2) codes.add(code);
+    }
+  }
+  // Soft fallback from original language ONLY when production country metadata is completely missing
+  if (codes.size === 0 && item.originalLanguage) {
+    const lang = item.originalLanguage.toLowerCase();
+    const langFallbackMap: Record<string, string> = {
+      ko: 'KR',
+      ja: 'JP',
+      hi: 'IN',
+      ta: 'IN',
+      te: 'IN',
+      yo: 'NG',
+      ig: 'NG',
+      ha: 'NG',
+      fr: 'FR',
+      de: 'DE',
+      es: 'ES',
+      it: 'IT',
+      sv: 'SE',
+      da: 'DK',
+      no: 'NO',
+      th: 'TH',
+      tr: 'TR',
+      zh: 'CN',
+      cn: 'HK'
+    };
+    if (langFallbackMap[lang]) codes.add(langFallbackMap[lang]);
+  }
+  return Array.from(codes);
+}
+
+export function isInternationalItem(item: {
+  originCountry?: string[];
+  productionCountries?: Array<{ iso_3166_1?: string; name?: string } | string>;
+  originalLanguage?: string;
+}): boolean {
+  const countries = extractCountryCodes(item);
+  if (countries.length > 0) {
+    return countries.some((c) => c !== 'US');
+  }
+  return Boolean(item.originalLanguage && item.originalLanguage.toLowerCase() !== 'en');
+}
+
+export function computeCountryAffinities(
+  counts: Map<string, { weight: number; count: number }>
+): Array<{ code: string; label: string; weight: number; count: number }> {
+  const entries = Array.from(counts.entries()).filter(([, v]) => v.weight > 0);
+  if (entries.length === 0) return [];
+  const maxWeight = Math.max(...entries.map(([, v]) => v.weight), 1);
+  return entries
+    .map(([code, val]) => ({
+      code,
+      label: COUNTRY_LABELS[code] || code,
+      weight: Math.min(100, Math.round((val.weight / maxWeight) * 100)),
+      count: val.count
+    }))
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 10);
+}
+
+/**
+ * Adjusts ranking based on user's popular-vs-niche balance (0 = hidden gems, 100 = mainstream hits).
+ */
+export function computePopularityBalanceBonus(
+  voteCount: number | undefined,
+  rating: number | undefined,
+  popularityPreference = 55
+): number {
+  const votes = Math.max(0, Number(voteCount) || 0);
+  const score = Number(rating) || 6.5;
+  // Normalize balance: -1 (pure niche/hidden gems) .. 0 (balanced) .. +1 (mainstream hits)
+  const balance = (Math.min(100, Math.max(0, popularityPreference)) - 50) / 50;
+
+  if (balance < -0.1) {
+    // Niche leaning: lift strong lesser-known titles (80–3500 votes, rating >= 7.1) over mega blockbusters
+    const nicheStrength = Math.abs(balance);
+    if (votes >= 40 && votes <= 2800 && score >= 7.0) {
+      return 14 * nicheStrength + Math.max(0, (score - 7.0) * 3.5);
+    }
+    if (votes > 15000) {
+      return -5 * nicheStrength;
+    }
+  } else if (balance > 0.15) {
+    // Mainstream leaning: modest lift for high-consensus widely watched hits
+    if (votes >= 5000 && score >= 6.8) {
+      return 7 * balance;
+    }
+  }
+  return 0;
+}
 
 export function resolveGenreList(item: { genres?: Genre[]; genreIds?: number[]; genre_ids?: number[] }): Genre[] {
   if (Array.isArray(item.genres) && item.genres.length > 0) {
@@ -502,32 +701,47 @@ export function buildRichRecommendationReasons(
 
   const formatInfo = classifyContentFormatBucket(item);
   const genres = resolveGenreList(item);
+  const countries = extractCountryCodes(item);
 
   if (tasteProfile.savedTitles?.includes(item.id) || (item.tmdbId && tasteProfile.savedTitles?.includes(item.tmdbId))) {
-    reasons.push('Saved in your My List watchlist');
+    reasons.push('Saved in your My List');
+  }
+
+  if (
+    tasteProfile.moreLikeThisTitles?.length &&
+    tasteProfile.explicitFeedback?.some(
+      (f) => f.action === 'more_like_this' && f.genres?.some((gid) => genres.some((g) => g.id === gid))
+    )
+  ) {
+    const anchor = tasteProfile.explicitFeedback.find(
+      (f) => f.action === 'more_like_this' && f.genres?.some((gid) => genres.some((g) => g.id === gid))
+    );
+    if (anchor) {
+      reasons.push(`Similar feel to "${anchor.title}"`);
+    }
   }
 
   if (
     formatInfo.isConfirmedAnime &&
     tasteProfile.formatBreakdown &&
-    tasteProfile.formatBreakdown.animeAffinityScore >= 25
+    tasteProfile.formatBreakdown.animeAffinityScore >= 20
   ) {
-    reasons.push(
-      `Matches your Anime affinity (${tasteProfile.formatBreakdown.animeAffinityScore}% of your taste signals across anime series & films)`
-    );
+    reasons.push('Matches your interest in anime films & series');
+  } else if (
+    formatInfo.bucket === 'western_animation' &&
+    (tasteProfile.formatBreakdown?.westernAnimationShare || 0) >= 0.16
+  ) {
+    reasons.push('Matches your taste for animated storytelling');
   }
 
-  // Cluster match
-  const matchedCluster = tasteProfile.interestClusters?.find((cluster) =>
-    cluster.genreIds.some((gid) => genres.some((g) => g.id === gid))
-  );
-  if (matchedCluster) {
-    const anchor = matchedCluster.anchorTitles[0];
-    reasons.push(
-      anchor
-        ? `Fits your "${matchedCluster.label}" taste cluster (similar to ${anchor})`
-        : `Aligns with your "${matchedCluster.label}" taste cluster`
+  // Country / Regional cinema match
+  if (countries.length > 0 && tasteProfile.preferredCountries?.length) {
+    const countryMatch = tasteProfile.preferredCountries.find(
+      (c) => c.weight >= 35 && countries.includes(c.code)
     );
+    if (countryMatch && (countryMatch.code !== 'US' || tasteProfile.preferredCountries[0]?.code === 'US')) {
+      reasons.push(`Matches your interest in ${countryMatch.label} ${item.type === 'tv' ? 'series' : 'cinema'}`);
+    }
   }
 
   // Favorite Genre match
@@ -536,17 +750,31 @@ export function buildRichRecommendationReasons(
       (f) => f.genreId === g.id || f.genreName.toLowerCase() === g.name.toLowerCase()
     );
     if (fg && !reasons.some((r) => r.includes(fg.genreName))) {
-      reasons.push(`Strong match for your top genre: ${fg.genreName}`);
+      reasons.push(`Fits your love for ${fg.genreName}`);
       break;
     }
   }
 
+  // Cluster match
+  const matchedCluster = tasteProfile.interestClusters?.find((cluster) =>
+    cluster.genreIds.some((gid) => genres.some((g) => g.id === gid))
+  );
+  if (matchedCluster && reasons.length < 3) {
+    const anchor = matchedCluster.anchorTitles[0];
+    reasons.push(
+      anchor
+        ? `Inspired by ${anchor}`
+        : `Fits your "${matchedCluster.label}" picks`
+    );
+  }
+
   // Recent mood overlap
   if (
+    reasons.length < 3 &&
     tasteProfile.currentTaste?.genres?.length > 0 &&
     genres.some((g) => tasteProfile.currentTaste.genres.includes(g.name))
   ) {
-    reasons.push('Connects with your recent viewing mood');
+    reasons.push('Matches what you have been watching lately');
   }
 
   // Language affinity
@@ -554,23 +782,25 @@ export function buildRichRecommendationReasons(
     const langMatch = tasteProfile.weightedLanguages?.find(
       (l) => l.language === item.originalLanguage && l.weight >= 30
     );
-    if (langMatch) {
-      reasons.push(`Matches your interest in ${langMatch.label} cinema & series`);
+    if (langMatch && !reasons.some((r) => r.includes(langMatch.label))) {
+      reasons.push(`Matches your interest in ${langMatch.label} storytelling`);
     }
   }
 
-  // Onboarding seed match
+  // Hidden gem / niche preference match
   if (
-    tasteProfile.onboardingPreferences?.genreIds?.length &&
-    genres.some((g) => tasteProfile.onboardingPreferences!.genreIds.includes(g.id))
+    (tasteProfile.popularityPreference ?? 55) <= 42 &&
+    (item.voteCount || 0) >= 40 &&
+    (item.voteCount || 0) <= 3000 &&
+    (item.rating || 0) >= 7.2
   ) {
-    reasons.push('Aligned with genres you selected in Personalize Your Experience');
+    reasons.push('Well-reviewed lesser-known gem');
   }
 
-  if ((item.rating || 0) >= 8.0) {
-    reasons.push(`Critically acclaimed consensus (${item.rating.toFixed(1)}/10 TMDB)`);
+  if ((item.rating || 0) >= 8.0 && reasons.length < 4) {
+    reasons.push(`Highly rated (${item.rating.toFixed(1)}/10)`);
   } else if (score >= 82 && reasons.length === 0) {
-    reasons.push('Strong overall match across your unified viewing history');
+    reasons.push('Strong match across your viewing history');
   }
 
   return Array.from(new Set(reasons)).slice(0, 4);

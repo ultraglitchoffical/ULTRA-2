@@ -513,7 +513,7 @@ export function createSupportApiRouter(
         return res.status(400).json({ success: false, error: { code: 'MESSAGE_TOO_LONG', message: 'Message must be 4,000 characters or fewer.' } });
       }
 
-      const historyBefore = await repo.listFeroMessages(conv.id, 30);
+      const historyBefore = await repo.listFeroMessages(conv.id, 40);
       const customerMsg = await repo.addFeroMessage({
         conversationId: conv.id,
         senderType: 'customer',

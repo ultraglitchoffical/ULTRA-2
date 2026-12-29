@@ -2014,37 +2014,73 @@ export const WatchPage: React.FC<WatchPageProps> = ({
           data-tv-zone="watch-providers"
           className="flex items-center justify-between flex-wrap gap-3 p-3 rounded-2xl bg-slate-900/85 border border-slate-800/90 backdrop-blur-xl shadow-xl"
         >
-          {/* Stream Server Selector Pills */}
-          <div className="w-full lg:w-auto flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider shrink-0 mr-1 hidden sm:inline flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-white" />
-              <span>Server:</span>
-            </span>
-            {PROVIDERS_LIST.map((srv) => {
-              const isActive = selectedServer === srv.id;
+          {/* Stream Server Selector Pills — Grouped into Ad-Free & Adblocker Required */}
+          <div className="w-full lg:w-auto flex flex-col sm:flex-row sm:items-center gap-2.5 overflow-x-auto no-scrollbar py-1">
+            {([
+              {
+                id: 'ad-free',
+                label: 'Ad-Free',
+                icon: ShieldCheck,
+                headerClass: 'text-emerald-400',
+                dotClass: 'bg-emerald-400',
+                providers: PROVIDERS_LIST.filter((srv) => srv.sandboxEnabled)
+              },
+              {
+                id: 'adblocker-required',
+                label: 'Adblocker Required',
+                icon: ShieldAlert,
+                headerClass: 'text-amber-400',
+                dotClass: 'bg-amber-400',
+                providers: PROVIDERS_LIST.filter((srv) => !srv.sandboxEnabled)
+              }
+            ]).filter((group) => group.providers.length > 0).map((group, groupIdx) => {
+              const GroupIcon = group.icon;
               return (
-                <button
-                  key={srv.id}
-                  onClick={() => {
-                    hasManualServerOverrideRef.current = true;
-                    setSelectedServer(srv.id as any);
-                    showToast(`Switched to ${srv.name}`, 'info');
-                  }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 cursor-pointer ${
-                    isActive
-                      ? 'bg-white text-black hover:bg-slate-200 shadow-lg shadow-white/10 ring-2 ring-white'
-                      : 'bg-slate-950/80 hover:bg-slate-800/90 border border-slate-800 text-slate-300 hover:text-white'
+                <div
+                  key={group.id}
+                  className={`flex items-center gap-1.5 shrink-0 ${
+                    groupIdx > 0 ? 'sm:pl-3 sm:border-l sm:border-slate-800' : ''
                   }`}
-                  title={srv.desc}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-white animate-pulse' : 'bg-emerald-400'}`} />
-                  <span>{srv.name}</span>
-                  <span className={`px-1.5 py-0.2 rounded text-[9px] uppercase tracking-wider font-extrabold font-mono ${
-                    isActive ? 'bg-black/30 text-slate-100' : 'bg-black/40 text-slate-400'
-                  }`}>
-                    {srv.badge}
+                  <span
+                    className={`text-[10px] font-bold uppercase tracking-wider shrink-0 mr-0.5 flex items-center gap-1 ${group.headerClass}`}
+                    title={
+                      group.id === 'ad-free'
+                        ? 'Sandboxed providers with pop-ups blocked'
+                        : 'Unsandboxed providers — browser adblocker recommended'
+                    }
+                  >
+                    <GroupIcon className="w-3.5 h-3.5" />
+                    <span>{group.label}</span>
                   </span>
-                </button>
+                  {group.providers.map((srv) => {
+                    const isActive = selectedServer === srv.id;
+                    return (
+                      <button
+                        key={srv.id}
+                        onClick={() => {
+                          hasManualServerOverrideRef.current = true;
+                          setSelectedServer(srv.id as any);
+                          showToast(`Switched to ${srv.name}`, 'info');
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                          isActive
+                            ? 'bg-white text-black hover:bg-slate-200 shadow-lg shadow-white/10 ring-2 ring-white'
+                            : 'bg-slate-950/80 hover:bg-slate-800/90 border border-slate-800 text-slate-300 hover:text-white'
+                        }`}
+                        title={srv.desc}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-black animate-pulse' : group.dotClass}`} />
+                        <span>{srv.name}</span>
+                        <span className={`px-1.5 py-0.2 rounded text-[9px] uppercase tracking-wider font-extrabold font-mono ${
+                          isActive ? 'bg-black/20 text-slate-900' : 'bg-black/40 text-slate-400'
+                        }`}>
+                          {srv.badge}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               );
             })}
           </div>

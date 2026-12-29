@@ -34,6 +34,9 @@ import {
   ExplicitPreference,
   RecommendationOutcome,
   PersonalizationAuditEntry,
+  ExplicitFeedbackItem,
+  OnboardingSeedPreferences,
+  SynthesizedTasteProfile,
   AdminAuditLog,
   SystemNotification,
   SecuritySession,
@@ -148,10 +151,12 @@ async function fetchJson<T>(url: string, options: RequestInit = {}, retries = 2,
     let attempt = 0;
     let lastError: Error | null = null;
     
-    // Attach user email as authorization for prototype admin checks
-    const adminHeaders: Record<string, string> = {};
-    if (auth.currentUser?.email) {
-      adminHeaders['Authorization'] = auth.currentUser.email;
+    // Attach Supabase Bearer token for scoped personalization routes, or legacy admin email header
+    const authHeaders: Record<string, string> = {};
+    if (url.startsWith('/api/personalization') || url.startsWith('/api/user/personalization')) {
+      Object.assign(authHeaders, await getSupabaseAuthHeaders());
+    } else if (auth.currentUser?.email) {
+      authHeaders['Authorization'] = auth.currentUser.email;
     }
 
     while (attempt <= retries) {
@@ -161,7 +166,7 @@ async function fetchJson<T>(url: string, options: RequestInit = {}, retries = 2,
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json',
-            ...adminHeaders,
+            ...authHeaders,
             ...options.headers,
           },
         });
@@ -983,6 +988,88 @@ export const api = {
 
   getPersonalizationAuditLog: (profileId?: string) =>
     fetchJson<PersonalizationAuditEntry[]>(`/api/personalization/audit-log${profileId ? `?profileId=${profileId}` : ''}`),
+
+  synthesizeOnboarding: (
+    preferences: Partial<OnboardingSeedPreferences> & { selectedTitleNames?: string[] },
+    profileId?: string
+  ) =>
+    fetchJson<SynthesizedTasteProfile>('/api/personalization/synthesize-onboarding', {
+      method: 'POST',
+      body: JSON.stringify({ profileId, preferences })
+    }, 0),
+
+  getTasteInsights: (
+    summary: {
+      topGenres?: Array<{ name: string; score: number }>;
+      topCountries?: Array<{ code: string; label: string; weight: number }>;
+      topLanguages?: string[];
+      contentStyles?: string[];
+      favoriteTitles?: string[];
+      recentCompletedTitles?: string[];
+      dislikedTitles?: string[];
+      moreLikeThisTitles?: string[];
+      lessLikeThisTitles?: string[];
+      animationInterest?: 'none' | 'some' | 'heavy';
+      popularityPreference?: number;
+    },
+    profileId?: string
+  ) =>
+    fetchJson<SynthesizedTasteProfile>('/api/personalization/taste-insights', {
+      method: 'POST',
+      body: JSON.stringify({ profileId, summary })
+    }, 0),
+
+  rerankCandidates: (
+    candidates: Array<{
+      key: string;
+      title: string;
+      type: 'movie' | 'tv';
+      genres: string[];
+      year?: number;
+      language?: string;
+      countries?: string[];
+      rating?: number;
+      voteCount?: number;
+    }>,
+    tasteSummary: {
+      summary?: string;
+      topGenres?: string[];
+      preferredCountries?: string[];
+      preferredLanguages?: string[];
+      contentStyles?: string[];
+      moreLikeThisTitles?: string[];
+      lessLikeThisTitles?: string[];
+      popularityPreference?: number;
+    },
+    profileId?: string
+  ) =>
+    fetchJson<{ hints: Record<string, number>; recombeePaused: boolean }>('/api/personalization/rerank-candidates', {
+      method: 'POST',
+      body: JSON.stringify({ profileId, candidates, tasteSummary })
+    }, 0),
+
+  getExplicitFeedback: (profileId?: string) =>
+    fetchJson<ExplicitFeedbackItem[]>(
+      `/api/personalization/feedback-item${profileId ? `?profileId=${encodeURIComponent(profileId)}` : ''}`
+    ),
+
+  setExplicitFeedback: (item: ExplicitFeedbackItem, profileId?: string) =>
+    fetchJson<ExplicitFeedbackItem[]>('/api/personalization/feedback-item', {
+      method: 'POST',
+      body: JSON.stringify({ profileId, item })
+    }, 1),
+
+  deleteExplicitFeedback: (contentId: number, type?: 'movie' | 'tv', profileId?: string) => {
+    const params = new URLSearchParams();
+    if (profileId) params.set('profileId', profileId);
+    if (type) params.set('type', type);
+    const qs = params.toString();
+    return fetchJson<ExplicitFeedbackItem[]>(
+      `/api/personalization/feedback-item/${contentId}${qs ? `?${qs}` : ''}`,
+      { method: 'DELETE' },
+      1
+    );
+  },
 
   // Internal Maintenance & Auto-Diagnostics Endpoints
   getInternalConfig: () => fetchJson<any>('/api/internal/config'),

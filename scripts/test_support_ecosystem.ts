@@ -119,7 +119,7 @@ async function run() {
       assert.equal(json.success, true);
       assert.equal(json.data.available, true);
       assert.equal(json.data.provider, 'gemini');
-      assert.equal(json.data.model, 'gemini-helium');
+      assert.equal(json.data.model, 'gemini-3.5-flash-lite');
       assert.ok(Array.isArray(json.data.suggestedQuestions) && json.data.suggestedQuestions.length >= 3);
     });
 

@@ -639,6 +639,26 @@ export interface UserRating {
   source: 'ultra_plus' | 'imdb_import' | 'tmdb';
 }
 
+export type ExplicitFeedbackAction =
+  | 'like'
+  | 'dislike'
+  | 'not_interested'
+  | 'more_like_this'
+  | 'less_like_this';
+
+export interface ExplicitFeedbackItem {
+  id: string;
+  contentId: number;
+  type: 'movie' | 'tv';
+  title: string;
+  action: ExplicitFeedbackAction;
+  genres?: number[];
+  originCountries?: string[];
+  originalLanguage?: string;
+  releaseYear?: number;
+  updatedAt: string;
+}
+
 export interface NotInterestedItem {
   id: string;
   contentId: number;
@@ -646,6 +666,40 @@ export interface NotInterestedItem {
   title: string;
   dismissedAt: string;
   genres?: number[];
+  originCountries?: string[];
+  originalLanguage?: string;
+}
+
+export interface WeightedCountryAffinity {
+  code: string;
+  label: string;
+  weight: number; // 0..100
+  count: number;
+}
+
+export interface SynthesizedTasteProfile {
+  summary: string;
+  archetypes: string[];
+  relatedGenres: string[];
+  thematicTraits: string[];
+  pacingDescriptors: string[];
+  crossCountryBridges: Array<{
+    fromCountry: string;
+    toCountry: string;
+    sharedThemes: string[];
+    languageCode?: string;
+  }>;
+  discoveryAngles: string[];
+  recommendedTmdbFilters: {
+    genreIds: number[];
+    languages: string[];
+    countries: string[];
+    minRating?: number;
+    maxVoteCount?: number;
+  };
+  popularityBalance: number; // 0 = niche/gems, 100 = mainstream hits
+  synthesizedAt: string;
+  source: 'gemini' | 'deterministic_fallback';
 }
 
 export interface GenreAffinity {
@@ -680,7 +734,7 @@ export type PreferenceStability =
 export interface TasteExplanationItem {
   id: string;
   text: string;
-  category: 'genre' | 'completion' | 'rating' | 'people' | 'format' | 'era' | 'runtime' | 'subgenre' | 'anime' | 'language' | 'cluster';
+  category: 'genre' | 'completion' | 'rating' | 'people' | 'format' | 'era' | 'runtime' | 'subgenre' | 'anime' | 'language' | 'country' | 'style' | 'cluster';
   confidence: 'high' | 'medium' | 'low';
 }
 
@@ -690,6 +744,7 @@ export interface InterestCluster {
   genreIds: number[];
   subgenres: string[];
   languages: string[];
+  countries?: string[];
   formatFocus: 'mixed' | 'movie' | 'tv' | 'anime' | 'anime_movie' | 'anime_series';
   weight: number; // 0-100 normalized share
   recentScore: number;
@@ -749,6 +804,7 @@ export interface OnboardingSeedPreferences {
   genreIds: number[];
   decades: string[];
   includeAnime?: boolean;
+  animationInterest?: 'none' | 'some' | 'heavy';
   animeMovies?: ContentItem[];
   animeSeries?: ContentItem[];
   animeFranchises?: OnboardingFranchiseSeed[];
@@ -756,6 +812,10 @@ export interface OnboardingSeedPreferences {
   formatPreference?: 'movies_mostly' | 'tv_mostly' | 'balanced';
   preferredFormats?: ('movie' | 'tv' | 'anime')[];
   preferredLanguages?: string[];
+  preferredCountries?: string[];
+  preferredIndustries?: string[];
+  contentStyles?: string[];
+  popularityPreference?: number; // 0 = hidden gems / niche, 100 = mainstream hits
   favoriteMovies?: ContentItem[];
   favoriteSeries?: ContentItem[];
   favoriteActors?: OnboardingPersonSeed[];
@@ -763,6 +823,7 @@ export interface OnboardingSeedPreferences {
   favoriteFranchises?: OnboardingFranchiseSeed[];
   contentInterests?: string[];
   discoveryTuners?: OnboardingDiscoveryTuners;
+  synthesizedTraits?: SynthesizedTasteProfile;
   skippedAt?: string;
   completedAt?: string;
   updatedAt?: string;
@@ -840,6 +901,9 @@ export interface PersonalizationContext {
   formatBreakdown?: UnifiedFormatBreakdown;
   interestClusters?: InterestCluster[];
   languageAffinities?: WeightedLanguageAffinity[];
+  countryAffinities?: WeightedCountryAffinity[];
+  contentStyles?: string[];
+  popularityPreference?: number;
   ratingPatterns: { highRatedGenres: string[]; lowRatedGenres: string[]; totalRated: number };
   watchPatterns: { completionRate: number; rewatchRate: number; bingeBehavior: boolean };
   completionPatterns: { movieCompletionRate: number; tvCompletionRate: number };
@@ -861,6 +925,11 @@ export interface TasteProfile {
   preferredYears: number[];
   preferredLanguages: string[];
   weightedLanguages?: WeightedLanguageAffinity[];
+  preferredCountries?: WeightedCountryAffinity[];
+  dislikedCountryCodes?: string[];
+  preferredIndustries?: string[];
+  contentStyles?: string[];
+  popularityPreference?: number; // 0 = hidden gems / niche, 100 = mainstream hits
   preferredRuntime: 'short' | 'medium' | 'long' | 'any';
   preferredMediaTypes: { movieRatio: number; tvRatio: number };
   formatBreakdown?: UnifiedFormatBreakdown;
@@ -875,14 +944,19 @@ export interface TasteProfile {
   subgenreAffinities?: SubgenreAffinity[];
   abandonedTitles: number[]; // tmdb IDs
   abandonedGenreIds?: number[];
-  likedTitles: number[]; // tmdb IDs from 8+ ratings & favorites
-  dislikedTitles: number[]; // tmdb IDs from <5 ratings
+  abandonedGenreCounts?: Record<number, number>;
+  likedTitles: number[]; // tmdb IDs from 8+ ratings, favorites & explicit likes
+  dislikedTitles: number[]; // tmdb IDs from <5 ratings & explicit dislikes
   dislikedGenreIds?: number[];
   notInterestedTitles: number[]; // tmdb IDs
+  moreLikeThisTitles?: number[]; // tmdb IDs
+  lessLikeThisTitles?: number[]; // tmdb IDs
+  explicitFeedback?: ExplicitFeedbackItem[];
   savedTitles: number[]; // My List tmdb IDs
   watchedTitleKeys?: string[]; // e.g. "movie:123", "tv:456"
   ratedTitles: UserRating[];
   onboardingPreferences?: OnboardingSeedPreferences;
+  synthesizedInsights?: SynthesizedTasteProfile;
   currentTaste: {
     genres: string[];
     subgenres?: string[];
@@ -1060,7 +1134,26 @@ export interface PersonalizedRailSection {
   confidenceScore: number;
   reasonTag?: string;
   seeAllPath?: string;
-  railType?: 'top_picks' | 'because_you_watched' | 'anime' | 'cluster' | 'mood' | 'acclaimed' | 'gems' | 'language' | 'wildcard';
+  railType?:
+    | 'recommended_for_you'
+    | 'top_picks'
+    | 'because_you_watched'
+    | 'your_movies'
+    | 'your_tv'
+    | 'gems'
+    | 'trending_in_taste'
+    | 'continue_exploring'
+    | 'more_like_favorites'
+    | 'discover_different'
+    | 'international'
+    | 'new_releases'
+    | 'anime'
+    | 'western_animation'
+    | 'cluster'
+    | 'mood'
+    | 'acclaimed'
+    | 'language'
+    | 'wildcard';
 }
 
 // Playback Provider Abstraction

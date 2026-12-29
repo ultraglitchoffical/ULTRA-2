@@ -28,6 +28,10 @@ import {
   scoreContentItemForUser,
   DEFAULT_PERSONALIZATION_SETTINGS
 } from '../services/personalizationEngine';
+import {
+  FILM_INDUSTRY_PRESETS,
+  CONTENT_STYLE_OPTIONS
+} from '../services/personalization/tasteAnalyticsHelpers';
 import { resolveTmdbImageUrl } from '../utils/mediaUrl';
 import { usePageSEO } from '../hooks/useDocumentTitle';
 import { UltraPlusLogo } from '../components/ui/UltraPlusLogo';
@@ -36,7 +40,8 @@ import type {
   OnboardingDiscoveryTuners,
   OnboardingFranchiseSeed,
   OnboardingPersonSeed,
-  OnboardingSeedPreferences
+  OnboardingSeedPreferences,
+  SynthesizedTasteProfile
 } from '../types/index';
 
 export const ONBOARDING_VERSION = 2;
@@ -330,6 +335,28 @@ export const OnboardingPage: React.FC<{
     ...DEFAULT_TUNERS,
     ...(onboardingPreferences?.discoveryTuners || {})
   }));
+  const [preferredCountries, setPreferredCountries] = useState<Set<string>>(
+    () => new Set(onboardingPreferences?.preferredCountries || [])
+  );
+  const [preferredIndustries, setPreferredIndustries] = useState<Set<string>>(
+    () => new Set(onboardingPreferences?.preferredIndustries || [])
+  );
+  const [contentStyles, setContentStyles] = useState<Set<string>>(
+    () => new Set(onboardingPreferences?.contentStyles || [])
+  );
+  const [animationInterest, setAnimationInterest] = useState<'none' | 'some' | 'heavy'>(() => {
+    if (onboardingPreferences?.animationInterest) return onboardingPreferences.animationInterest;
+    if (onboardingPreferences?.includeAnime) return 'heavy';
+    return 'some';
+  });
+  const [popularityPreference, setPopularityPreference] = useState<number>(() =>
+    typeof onboardingPreferences?.popularityPreference === 'number'
+      ? onboardingPreferences.popularityPreference
+      : 50
+  );
+  const [synthesizedTraits, setSynthesizedTraits] = useState<SynthesizedTasteProfile | undefined>(
+    () => onboardingPreferences?.synthesizedTraits
+  );
 
   // Sync URL query step when user navigates directly to `/onboarding?step=...`
   useEffect(() => {
@@ -682,6 +709,12 @@ export const OnboardingPage: React.FC<{
         favoriteFranchises: favoriteFranchises.slice(0, 16),
         contentInterests: Array.from(contentInterests),
         discoveryTuners: tuners,
+        preferredCountries: Array.from(preferredCountries),
+        preferredIndustries: Array.from(preferredIndustries),
+        contentStyles: Array.from(contentStyles),
+        animationInterest,
+        popularityPreference,
+        synthesizedTraits,
         updatedAt: new Date().toISOString(),
         completedAt: onboardingPreferences?.completedAt,
         skippedAt: onboardingPreferences?.skippedAt,
@@ -706,6 +739,12 @@ export const OnboardingPage: React.FC<{
       favoriteFranchises,
       contentInterests,
       tuners,
+      preferredCountries,
+      preferredIndustries,
+      contentStyles,
+      animationInterest,
+      popularityPreference,
+      synthesizedTraits,
       onboardingPreferences?.completedAt,
       onboardingPreferences?.skippedAt
     ]
@@ -752,6 +791,31 @@ export const OnboardingPage: React.FC<{
       .finally(() => {
         if (active) setLoadingPreview(false);
       });
+    // Silently distill onboarding choices on server for richer recommendations (never blocks UI)
+    api
+      .synthesizeOnboarding(
+        {
+          genreIds: Array.from(selectedGenres),
+          preferredLanguages: Array.from(selectedLanguages),
+          preferredCountries: Array.from(preferredCountries),
+          preferredIndustries: Array.from(preferredIndustries),
+          contentStyles: Array.from(contentStyles),
+          animationInterest,
+          popularityPreference,
+          selectedTitleNames: [
+            ...favoriteMovies.slice(0, 8).map((m) => m.title),
+            ...favoriteSeries.slice(0, 8).map((s) => s.title)
+          ]
+        },
+        activeProfile?.id
+      )
+      .then((traits) => {
+        if (active && traits) setSynthesizedTraits(traits);
+      })
+      .catch(() => {
+        // Fallback deterministic engine remains active
+      });
+
     return () => {
       active = false;
     };
@@ -958,9 +1022,36 @@ export const OnboardingPage: React.FC<{
     setSaving(true);
     try {
       const now = new Date().toISOString();
+      let finalTraits = synthesizedTraits;
+      if (!finalTraits) {
+        try {
+          finalTraits = await Promise.race([
+            api.synthesizeOnboarding(
+              {
+                genreIds: Array.from(selectedGenres),
+                preferredLanguages: Array.from(selectedLanguages),
+                preferredCountries: Array.from(preferredCountries),
+                preferredIndustries: Array.from(preferredIndustries),
+                contentStyles: Array.from(contentStyles),
+                animationInterest,
+                popularityPreference,
+                selectedTitleNames: [
+                  ...favoriteMovies.slice(0, 8).map((m) => m.title),
+                  ...favoriteSeries.slice(0, 8).map((s) => s.title)
+                ]
+              },
+              activeProfile?.id
+            ),
+            new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 3500))
+          ]);
+        } catch {
+          // Proceed seamlessly without blocking onboarding
+        }
+      }
       const completedPayload = buildDraftPayload({
         version: ONBOARDING_VERSION,
         progressStep: STEPS.length,
+        synthesizedTraits: finalTraits,
         completedAt: now,
         skippedAt: undefined,
         updatedAt: now
@@ -1720,6 +1811,39 @@ export const OnboardingPage: React.FC<{
                   </div>
                 </div>
               </div>
+
+              <div className="p-4 rounded-2xl wp-glass-subtle flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-white/80">
+                    Animation Interest (Global &amp; Western)
+                  </h3>
+                  <p className="text-[11px] text-white/55 mt-0.5">
+                    Controls how often animated films and series appear alongside anime.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {(
+                    [
+                      { id: 'none', label: 'Rarely' },
+                      { id: 'some', label: 'Sometimes' },
+                      { id: 'heavy', label: 'Love It' }
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAnimationInterest(opt.id)}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold border transition-all cursor-pointer ${
+                        animationInterest === opt.id
+                          ? 'bg-sky-500/30 border-sky-400 text-white'
+                          : 'bg-white/5 border-white/12 text-white/70 hover:bg-white/12'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
 
@@ -2006,6 +2130,82 @@ export const OnboardingPage: React.FC<{
                   })}
                 </div>
               </div>
+
+              {/* Countries & Film Industries */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-white/70 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-emerald-300" />
+                  Countries &amp; Film Industries
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {FILM_INDUSTRY_PRESETS.map((preset) => {
+                    const selected = preferredIndustries.has(preset.id);
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setPreferredIndustries((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(preset.id)) next.delete(preset.id);
+                            else next.add(preset.id);
+                            return next;
+                          });
+                          setPreferredCountries((prev) => {
+                            const next = new Set(prev);
+                            if (selected) {
+                              preset.countries.forEach((c) => next.delete(c));
+                            } else {
+                              preset.countries.forEach((c) => next.add(c));
+                            }
+                            return next;
+                          });
+                        }}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                          selected
+                            ? 'bg-emerald-500/25 border-emerald-400 text-white'
+                            : 'bg-white/5 border-white/12 text-white/75 hover:bg-white/12'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Storytelling Styles */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-white/70">
+                  Storytelling Styles
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {CONTENT_STYLE_OPTIONS.map((style) => {
+                    const selected = contentStyles.has(style);
+                    return (
+                      <button
+                        key={style}
+                        type="button"
+                        onClick={() =>
+                          setContentStyles((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(style)) next.delete(style);
+                            else next.add(style);
+                            return next;
+                          })
+                        }
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                          selected
+                            ? 'bg-violet-500/25 border-violet-400 text-white'
+                            : 'bg-white/5 border-white/12 text-white/75 hover:bg-white/12'
+                        }`}
+                      >
+                        {style}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
 
@@ -2101,6 +2301,41 @@ export const OnboardingPage: React.FC<{
                   <span>New Discoveries</span>
                 </div>
               </div>
+
+              <div className="p-5 rounded-2xl wp-glass border border-emerald-400/25 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-bold text-white flex items-center gap-2">
+                      <Compass className="w-4 h-4 text-emerald-300" />
+                      Hidden Gems vs. Mainstream Hits
+                    </p>
+                    <p className="text-xs text-white/60">
+                      Choose whether you prefer under-the-radar standouts or widely talked-about hits.
+                    </p>
+                  </div>
+                  <span className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/35 text-xs font-bold text-emerald-100">
+                    {popularityPreference <= 35
+                      ? 'Hidden Gems'
+                      : popularityPreference >= 70
+                        ? 'Mainstream Hits'
+                        : 'Balanced'}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={popularityPreference}
+                  onChange={(e) => setPopularityPreference(Number(e.target.value))}
+                  className="w-full accent-emerald-400 cursor-pointer"
+                />
+                <div className="flex justify-between text-[11px] text-white/50">
+                  <span>Hidden Gems</span>
+                  <span>Balanced</span>
+                  <span>Mainstream Hits</span>
+                </div>
+              </div>
             </div>
           )}
 
@@ -2111,15 +2346,28 @@ export const OnboardingPage: React.FC<{
                 <div>
                   <p className="text-xs font-bold text-emerald-200 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5" />
-                    Ranked Live by ULTRA+ Personalisation Engine
+                    Your Personalised Line-Up
                   </p>
                   <p className="text-xs text-white/65 mt-0.5">
-                    These real TMDB titles are scored using your exact selections above—and ULTRA+ keeps adapting automatically as you watch.
+                    {synthesizedTraits?.summary ||
+                      'Shaped from your selections above—and ULTRA+ keeps adapting automatically as you watch.'}
                   </p>
+                  {synthesizedTraits?.archetypes && synthesizedTraits.archetypes.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {synthesizedTraits.archetypes.slice(0, 3).map((tag) => (
+                        <span
+                          key={tag}
+                          className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-semibold text-emerald-100"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="text-[11px] text-white/60">
-                  {selectedGenres.size} genres · {favoriteMovies.length + favoriteSeries.length} seed titles ·{' '}
-                  {selectedLanguages.size} languages
+                  {selectedGenres.size} genres · {favoriteMovies.length + favoriteSeries.length} titles ·{' '}
+                  {preferredIndustries.size > 0 ? `${preferredIndustries.size} regions` : `${selectedLanguages.size} languages`}
                 </div>
               </div>
 

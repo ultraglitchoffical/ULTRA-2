@@ -38,35 +38,35 @@ export const AvatarPickerSection: React.FC<AvatarPickerSectionProps> = ({
   return (
     <div className="space-y-4">
       {/* Mode Switcher */}
-      <div className="grid grid-cols-3 gap-2 p-1 rounded-xl bg-[#07090D] border border-white/10">
+      <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-black/45 border border-white/10">
         <button
           type="button"
           onClick={() => onSelectPreset(presetAvatarId || PRESET_AVATARS[0].id)}
-          className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+          className={`min-h-[42px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
             avatarType === 'preset'
               ? 'bg-white text-black'
               : 'text-slate-400 hover:text-white'
           }`}
         >
-          Built-In Avatars
+          Built-In
         </button>
 
         <button
           type="button"
           onClick={onOpenUploader}
-          className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+          className={`min-h-[42px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
             avatarType === 'custom'
               ? 'bg-white text-black'
               : 'text-slate-400 hover:text-white'
           }`}
         >
-          Upload Image
+          Upload Photo
         </button>
 
         <button
           type="button"
           onClick={onSelectInitials}
-          className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+          className={`min-h-[42px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
             avatarType === 'initials'
               ? 'bg-white text-black'
               : 'text-slate-400 hover:text-white'
@@ -88,7 +88,7 @@ export const AvatarPickerSection: React.FC<AvatarPickerSectionProps> = ({
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCategory(cat.id)}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-colors cursor-pointer ${
+                  className={`min-h-[34px] px-3 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-colors cursor-pointer ${
                     active
                       ? 'bg-white/15 border-white/40 text-white'
                       : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white hover:border-white/20'
@@ -101,7 +101,7 @@ export const AvatarPickerSection: React.FC<AvatarPickerSectionProps> = ({
           </div>
 
           {/* Avatar Grid */}
-          <div className="grid grid-cols-5 sm:grid-cols-6 gap-2.5 max-h-52 overflow-y-auto pr-1 custom-scrollbar">
+          <div className="grid grid-cols-4 sm:grid-cols-6 gap-3 max-h-56 overflow-y-auto p-1 custom-scrollbar">
             {filteredPresets.map((preset) => {
               const isSelected = presetAvatarId === preset.id;
               return (
@@ -127,7 +127,7 @@ export const AvatarPickerSection: React.FC<AvatarPickerSectionProps> = ({
 
       {/* Custom Upload Controls */}
       {avatarType === 'custom' && (
-        <div className="p-4 rounded-2xl bg-[#121620] border border-white/10 space-y-3">
+        <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
@@ -175,7 +175,7 @@ export const AvatarPickerSection: React.FC<AvatarPickerSectionProps> = ({
 
       {/* Initials Notice */}
       {avatarType === 'initials' && (
-        <div className="p-3.5 rounded-2xl bg-[#121620] border border-white/10 text-xs text-slate-300 flex items-center justify-between gap-3">
+        <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 text-xs text-slate-300 flex items-center justify-between gap-3">
           <span>Uses your profile initials with your chosen accent color.</span>
           <button
             type="button"

@@ -1139,31 +1139,55 @@ export const VidCorePlayer: React.FC<VidCorePlayerProps> = ({
               </div>
             )}
 
-            {/* Smart 1-Click Alternative Server Switcher Grid */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-xs font-bold text-slate-400 px-1">
-                <span>Select an Alternative Server:</span>
-                <span className="text-[10px] text-purple-400 font-mono">Zero Interruptions</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {allProviders.filter(s => s.id !== normalizedProvider).slice(0, 6).map((srv) => (
-                  <button
-                    key={srv.id}
-                    onClick={() => handleSelectAlternative(srv.id)}
-                    className="p-3 rounded-2xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 hover:border-purple-500 text-left transition-all group/srv cursor-pointer flex flex-col justify-between"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white group-hover/srv:text-purple-300">
-                        {srv.name}
-                      </span>
-                      <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-purple-950/80 border border-purple-600/40 text-purple-300">
-                        {srv.badge}
-                      </span>
+            {/* Smart 1-Click Alternative Server Switcher Grid — Grouped into Ad-Free & Adblocker Required */}
+            <div className="space-y-3">
+              {([
+                {
+                  id: 'ad-free',
+                  label: 'Ad-Free Servers',
+                  icon: ShieldCheck,
+                  color: 'text-emerald-400',
+                  badgeClass: 'bg-emerald-950/70 border-emerald-600/40 text-emerald-300',
+                  providers: allProviders.filter((s) => s.id !== normalizedProvider && getProviderById(s.id).sandboxEnabled)
+                },
+                {
+                  id: 'adblocker-required',
+                  label: 'Adblocker Required',
+                  icon: ShieldAlert,
+                  color: 'text-amber-400',
+                  badgeClass: 'bg-amber-950/70 border-amber-600/40 text-amber-300',
+                  providers: allProviders.filter((s) => s.id !== normalizedProvider && !getProviderById(s.id).sandboxEnabled)
+                }
+              ]).filter((g) => g.providers.length > 0).map((group) => {
+                const GroupIcon = group.icon;
+                return (
+                  <div key={group.id} className="space-y-2">
+                    <div className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-1 ${group.color}`}>
+                      <GroupIcon className="w-3.5 h-3.5" />
+                      <span>{group.label}</span>
                     </div>
-                    <span className="text-[10px] text-slate-400 mt-1">{srv.desc || srv.quality || 'Stream Mirror'}</span>
-                  </button>
-                ))}
-              </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {group.providers.map((srv) => (
+                        <button
+                          key={srv.id}
+                          onClick={() => handleSelectAlternative(srv.id)}
+                          className="p-3 rounded-2xl bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 hover:border-white/30 text-left transition-all group/srv cursor-pointer flex flex-col justify-between"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-bold text-white truncate">
+                              {srv.name}
+                            </span>
+                            <span className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded border shrink-0 ${group.badgeClass}`}>
+                              {srv.badge}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-slate-400 mt-1 line-clamp-2">{srv.desc || srv.quality || 'Stream Mirror'}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             {/* Honest, Real-Time AdBlock & Opera Detection Advisory Card (NEVER FAKED) */}

@@ -21,7 +21,9 @@ import {
   RecommendationOutcome,
   PersonalizationAuditEntry,
   ProgressStorageSyncStatus,
-  OnboardingSeedPreferences
+  OnboardingSeedPreferences,
+  ExplicitFeedbackAction,
+  ExplicitFeedbackItem
 } from '../types/index';
 import { api } from '../services/api';
 import { useAuth } from './AuthContext';
@@ -52,6 +54,7 @@ interface UserDataContextType {
   watchQueue: WatchQueueItem[];
   ratings: UserRating[];
   notInterested: NotInterestedItem[];
+  explicitFeedback: ExplicitFeedbackItem[];
   searchQueries: string[];
   tasteProfile: TasteProfile;
   personalizationContext: PersonalizationContext;
@@ -65,6 +68,7 @@ interface UserDataContextType {
   isInMyList: (contentId: number, type: 'movie' | 'tv') => boolean;
   isFavorite: (contentId: number, type: 'movie' | 'tv') => boolean;
   isNotInterested: (contentId: number, type: 'movie' | 'tv') => boolean;
+  getContentFeedback: (contentId: number, type: 'movie' | 'tv') => ExplicitFeedbackAction | null;
   isInWatchQueue: (contentId: number, type?: 'movie' | 'tv') => boolean;
   getUserRating: (contentId: number, type: 'movie' | 'tv') => number | undefined;
   getTitleProgress: (tmdbId: number, type: 'movie' | 'tv') => TitleResumeAction;
@@ -80,6 +84,8 @@ interface UserDataContextType {
   deleteRating: (contentId: number, type: 'movie' | 'tv') => Promise<void>;
   markNotInterested: (item: ContentItem) => Promise<void>;
   removeNotInterested: (contentId: number, type: 'movie' | 'tv') => Promise<void>;
+  setContentFeedback: (item: ContentItem, action: ExplicitFeedbackAction) => Promise<void>;
+  clearContentFeedback: (contentId: number, type: 'movie' | 'tv') => Promise<void>;
   addSearchQuery: (query: string) => void;
   clearSearchHistory: () => void;
   saveProgress: (progress: WatchProgress) => Promise<void>;
@@ -201,6 +207,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [watchQueue, setWatchQueue] = useState<WatchQueueItem[]>([]);
   const [ratings, setRatings] = useState<UserRating[]>([]);
   const [notInterested, setNotInterested] = useState<NotInterestedItem[]>([]);
+  const [explicitFeedback, setExplicitFeedback] = useState<ExplicitFeedbackItem[]>([]);
   const [personalizationMemory, setPersonalizationMemory] = useState<PersonalizationMemory | null>(null);
   const [onboardingPreferences, setOnboardingPreferences] = useState<OnboardingSeedPreferences | null>(null);
   const [auditLogs, setAuditLogs] = useState<PersonalizationAuditEntry[]>([]);
@@ -461,7 +468,9 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 type: r.type,
                 title: r.title,
                 dismissedAt: r.added_at,
-                genres: []
+                genres: Array.isArray(r.genres) ? r.genres.map(Number).filter(Number.isFinite) : [],
+                originCountries: Array.isArray(r.origin_countries) ? r.origin_countries : undefined,
+                originalLanguage: typeof r.original_language === 'string' ? r.original_language : undefined
               }));
             }
           }
@@ -514,6 +523,55 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       ]);
 
       if (activeProfileIdRef.current !== currentProfileId) return;
+
+      // Load profile-scoped explicit feedback (localStorage + Supabase table if migrated + API)
+      let localFeedback: ExplicitFeedbackItem[] = [];
+      try {
+        const rawFb = localStorage.getItem(`ultrastream_explicit_feedback_${currentProfileId}`);
+        if (rawFb) {
+          const parsedFb = JSON.parse(rawFb);
+          if (Array.isArray(parsedFb)) localFeedback = parsedFb;
+        }
+      } catch {
+        // ignore
+      }
+      let dbFeedback: ExplicitFeedbackItem[] | null = null;
+      if (isSupabaseConfigured && user?.id && isValidUuid(user.id)) {
+        try {
+          const fbRes = await supabase
+            .from('personalization_feedback')
+            .select('*')
+            .eq('profile_id', currentProfileId)
+            .order('updated_at', { ascending: false })
+            .limit(300);
+          if (!fbRes.error && Array.isArray(fbRes.data)) {
+            dbFeedback = fbRes.data.map((r: any) => ({
+              id: r.id,
+              contentId: r.content_id,
+              type: r.type,
+              title: r.title,
+              action: r.action,
+              genres: Array.isArray(r.genres) ? r.genres.map(Number).filter(Number.isFinite) : [],
+              originCountries: Array.isArray(r.origin_countries) ? r.origin_countries : undefined,
+              originalLanguage: typeof r.original_language === 'string' ? r.original_language : undefined,
+              releaseYear: typeof r.release_year === 'number' ? r.release_year : undefined,
+              updatedAt: r.updated_at
+            }));
+          }
+        } catch {
+          // Migration may not be applied yet; continue with local/API fallback
+        }
+      }
+      const apiFeedback = await api.getExplicitFeedback(currentProfileId).catch(() => []);
+      if (activeProfileIdRef.current !== currentProfileId) return;
+      const mergedFeedback: ExplicitFeedbackItem[] =
+        dbFeedback && dbFeedback.length > 0
+          ? dbFeedback
+          : localFeedback.length > 0
+            ? localFeedback
+            : Array.isArray(apiFeedback)
+              ? apiFeedback
+              : [];
 
       const resolvedMemory = dbMemory || memoryRes;
       if (resolvedMemory) setPersonalizationMemory(resolvedMemory);
@@ -596,6 +654,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setPreferences(mergedPrefs);
       setRatings(finalRatings || []);
       setNotInterested(finalNotInterested || []);
+      setExplicitFeedback(mergedFeedback);
       setPersonalizationSettings(finalSettings || DEFAULT_PERSONALIZATION_SETTINGS);
       setImdbImports(imdbSummaries || []);
       setSearchQueries(mergedProfileSearches);
@@ -654,6 +713,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setWatchQueue([]);
       setRatings([]);
       setNotInterested([]);
+      setExplicitFeedback([]);
       setPersonalizationMemory(null);
       setOnboardingPreferences(null);
       setAuditLogs([]);
@@ -689,15 +749,17 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       favorites,
       myList,
       notInterested,
+      explicitFeedback,
       searchQueries,
       settings: personalizationSettings,
       favoriteMovies: activeProfile?.favoriteMovies,
       favoriteSeries: activeProfile?.favoriteSeries,
       favoritePeople: activeProfile?.favoritePeople,
       profileFavoriteGenreIds: activeProfile?.favoriteGenres,
-      onboardingPreferences
+      onboardingPreferences,
+      synthesizedInsights: onboardingPreferences?.synthesizedTraits || null
     });
-  }, [history, continueWatching, ratings, favorites, myList, notInterested, searchQueries, personalizationSettings, activeProfile, onboardingPreferences]);
+  }, [history, continueWatching, ratings, favorites, myList, notInterested, explicitFeedback, searchQueries, personalizationSettings, activeProfile, onboardingPreferences]);
 
   // Compact personalization context object for Homepage, Discover, Search, Profile, and Fero
   const personalizationContext = useMemo(() => {
@@ -1319,13 +1381,23 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return;
     }
 
+    const rawItem = item as ContentItem & { origin_country?: string[]; original_language?: string };
+    const originCountries = Array.isArray(rawItem.originCountry)
+      ? rawItem.originCountry.map((c) => String(c).toUpperCase()).filter(Boolean)
+      : Array.isArray(rawItem.origin_country)
+        ? rawItem.origin_country.map((c) => String(c).toUpperCase()).filter(Boolean)
+        : undefined;
+    const originalLanguage = rawItem.originalLanguage || rawItem.original_language || undefined;
+
     const notIntItem: NotInterestedItem = {
       id: `not_int_${item.type}_${item.id}_${Date.now()}`,
       contentId: item.id,
       type: item.type,
       title: item.title,
       dismissedAt: new Date().toISOString(),
-      genres: item.genres?.filter(Boolean).map((g) => g.id) || item.genreIds || []
+      genres: item.genres?.filter(Boolean).map((g) => g.id) || item.genreIds || [],
+      originCountries,
+      originalLanguage
     };
 
     setNotInterested((prev) => {
@@ -1333,25 +1405,38 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (user?.id) {
         localFallbackStore.setItems('not_interested', profileId, updated);
         if (isValidUuid(user.id) && isSupabaseConfigured) {
+          const basePayload = {
+            id: notIntItem.id,
+            user_id: user.id,
+            profile_id: profileId,
+            content_id: item.id,
+            type: item.type,
+            title: item.title,
+            added_at: notIntItem.dismissedAt
+          };
           Promise.resolve(
             supabase.from('not_interested').upsert(
               {
-                id: notIntItem.id,
-                user_id: user.id,
-                profile_id: profileId,
-                content_id: item.id,
-                type: item.type,
-                title: item.title,
-                added_at: notIntItem.dismissedAt
+                ...basePayload,
+                genres: notIntItem.genres || [],
+                origin_countries: originCountries || [],
+                original_language: originalLanguage || null
               },
               { onConflict: 'profile_id,content_id,type' }
             )
-          ).catch(() => {});
+          ).then((res: any) => {
+            // If optional migration columns aren't applied yet, gracefully save base row
+            if (res?.error) {
+              Promise.resolve(
+                supabase.from('not_interested').upsert(basePayload, { onConflict: 'profile_id,content_id,type' })
+              ).catch(() => {});
+            }
+          }).catch(() => {});
         }
       }
       return updated;
     });
-    showToast(`Marked "${item.title}" as Not Interested. We'll tune your feed.`, 'info');
+    showToast(`Hidden "${item.title}" from your recommendations.`, 'info');
 
     // Dispatch Personalization 2.0 AI event asynchronously
     dispatchPersonalizationEvent({
@@ -1392,6 +1477,134 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       // ignore
     }
   }, [profileId, user?.id]);
+
+  // Reversible explicit item feedback: like | dislike | more_like_this | less_like_this | not_interested
+  const getContentFeedback = useCallback(
+    (contentId: number, type: 'movie' | 'tv'): ExplicitFeedbackAction | null => {
+      const match = explicitFeedback.find((f) => f && f.contentId === contentId && f.type === type);
+      return match ? match.action : null;
+    },
+    [explicitFeedback]
+  );
+
+  const clearContentFeedback = useCallback(async (contentId: number, type: 'movie' | 'tv') => {
+    const scopeId = activeProfileIdRef.current || profileId || 'guest';
+    setExplicitFeedback((prev) => {
+      const updated = prev.filter((f) => !(f && f.contentId === contentId && f.type === type));
+      try {
+        localStorage.setItem(`ultrastream_explicit_feedback_${scopeId}`, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+
+    if (profileId && user?.id && isValidUuid(user.id) && isSupabaseConfigured) {
+      Promise.resolve(
+        supabase.from('personalization_feedback').delete().match({
+          profile_id: profileId,
+          content_id: contentId,
+          type
+        })
+      ).catch(() => {});
+    }
+
+    if (profileId) {
+      api.deleteExplicitFeedback(contentId, type, profileId).catch(() => {});
+    }
+  }, [profileId, user?.id]);
+
+  const setContentFeedback = useCallback(async (item: ContentItem, action: ExplicitFeedbackAction) => {
+    const scopeId = activeProfileIdRef.current || profileId || 'guest';
+    const current = explicitFeedback.find((f) => f && f.contentId === item.id && f.type === item.type);
+
+    // Clicking the currently active feedback toggles it off cleanly (reversible!)
+    if (current && current.action === action) {
+      await clearContentFeedback(item.id, item.type);
+      if (action === 'not_interested') {
+        await removeNotInterested(item.id, item.type);
+      }
+      showToast('Preference updated.', 'info');
+      return;
+    }
+
+    const rawItem = item as ContentItem & { origin_country?: string[]; original_language?: string };
+    const originCountries = Array.isArray(rawItem.originCountry)
+      ? rawItem.originCountry.map((c) => String(c).toUpperCase()).filter(Boolean)
+      : Array.isArray(rawItem.origin_country)
+        ? rawItem.origin_country.map((c) => String(c).toUpperCase()).filter(Boolean)
+        : undefined;
+    const originalLanguage = rawItem.originalLanguage || rawItem.original_language || undefined;
+    const releaseYear = item.releaseDate
+      ? parseInt(item.releaseDate.substring(0, 4), 10) || undefined
+      : item.year;
+
+    const entry: ExplicitFeedbackItem = {
+      id: `fb_${item.type}_${item.id}`,
+      contentId: item.id,
+      type: item.type,
+      title: item.title,
+      action,
+      genres: item.genres?.filter(Boolean).map((g) => g.id) || item.genreIds || [],
+      originCountries,
+      originalLanguage,
+      releaseYear,
+      updatedAt: new Date().toISOString()
+    };
+
+    setExplicitFeedback((prev) => {
+      const updated = [entry, ...prev.filter((f) => !(f && f.contentId === item.id && f.type === item.type))].slice(0, 300);
+      try {
+        localStorage.setItem(`ultrastream_explicit_feedback_${scopeId}`, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+
+    if (action === 'not_interested') {
+      await markNotInterested(item);
+    } else if (current?.action === 'not_interested') {
+      await removeNotInterested(item.id, item.type);
+    }
+
+    const toastMap: Record<ExplicitFeedbackAction, string> = {
+      like: `Liked "${item.title}". We'll show more like it.`,
+      dislike: `Got it — we'll show fewer picks like "${item.title}".`,
+      more_like_this: `We'll bring more titles like "${item.title}".`,
+      less_like_this: `We'll show less like "${item.title}".`,
+      not_interested: `Hidden "${item.title}" from your recommendations.`
+    };
+    if (action !== 'not_interested') {
+      showToast(toastMap[action], 'info');
+    }
+
+    if (profileId && user?.id && isValidUuid(user.id) && isSupabaseConfigured) {
+      Promise.resolve(
+        supabase.from('personalization_feedback').upsert(
+          {
+            id: entry.id,
+            user_id: user.id,
+            profile_id: profileId,
+            content_id: item.id,
+            type: item.type,
+            title: item.title,
+            action: entry.action,
+            genres: entry.genres || [],
+            origin_countries: originCountries || [],
+            original_language: originalLanguage || null,
+            release_year: releaseYear || null,
+            updated_at: entry.updatedAt
+          },
+          { onConflict: 'profile_id,content_id,type' }
+        )
+      ).catch(() => {});
+    }
+
+    if (profileId) {
+      api.setExplicitFeedback(entry, profileId).catch(() => {});
+    }
+  }, [profileId, user?.id, explicitFeedback, clearContentFeedback, markNotInterested, removeNotInterested, showToast]);
 
   const addSearchQuery = useCallback(
     (rawQuery: string) => {
@@ -1755,10 +1968,12 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!profileId) return;
     setPersonalizationSettings(DEFAULT_PERSONALIZATION_SETTINGS);
     setNotInterested([]);
+    setExplicitFeedback([]);
     setOnboardingPreferences(null);
     RecommendationExposureTracker.clearAllHistory();
     try {
       localStorage.removeItem(`ultrastream_personalization_snapshot_${profileId}`);
+      localStorage.removeItem(`ultrastream_explicit_feedback_${profileId}`);
     } catch {
       // ignore
     }
@@ -1790,7 +2005,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (res?.memory) {
           setPersonalizationMemory(res.memory);
           logPersonalizationEventToSupabase('explicit_preference', null, { statement });
-          showToast('Personal taste preferences refined by AI.', 'success');
+          showToast('Taste preferences updated.', 'success');
         }
       } catch {
         showToast('Could not analyze preference statement', 'error');
@@ -1943,6 +2158,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       watchQueue,
       ratings,
       notInterested,
+      explicitFeedback,
       searchQueries,
       tasteProfile,
       personalizationContext,
@@ -1956,6 +2172,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       isInMyList,
       isFavorite,
       isNotInterested,
+      getContentFeedback,
       isInWatchQueue,
       getUserRating,
       getTitleProgress,
@@ -1971,6 +2188,8 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       deleteRating,
       markNotInterested,
       removeNotInterested,
+      setContentFeedback,
+      clearContentFeedback,
       addSearchQuery,
       clearSearchHistory,
       saveProgress,
@@ -2002,6 +2221,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       watchQueue,
       ratings,
       notInterested,
+      explicitFeedback,
       searchQueries,
       tasteProfile,
       personalizationContext,
@@ -2015,6 +2235,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       isInMyList,
       isFavorite,
       isNotInterested,
+      getContentFeedback,
       isInWatchQueue,
       getUserRating,
       getTitleProgress,
@@ -2030,6 +2251,8 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       deleteRating,
       markNotInterested,
       removeNotInterested,
+      setContentFeedback,
+      clearContentFeedback,
       addSearchQuery,
       clearSearchHistory,
       saveProgress,

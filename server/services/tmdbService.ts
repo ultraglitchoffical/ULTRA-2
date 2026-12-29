@@ -1309,6 +1309,7 @@ class TMDBService {
       sortBy?: string;
       minVoteCount?: number;
       minReleaseDate?: string;
+      withOriginCountry?: string;
     } = {},
     page = 1
   ): Promise<{ items: ContentItem[]; page: number; totalPages: number; totalResults: number }> {
@@ -1329,6 +1330,24 @@ class TMDBService {
         if (requestedYear) {
           list = list.filter((i) => i.year === requestedYear);
         }
+        if (options.withOriginCountry) {
+          const allowed = new Set(
+            options.withOriginCountry
+              .split('|')
+              .map((c) => c.trim().toUpperCase())
+              .filter(Boolean)
+          );
+          if (allowed.size > 0) {
+            list = list.filter((i) => {
+              const codes = (
+                ('productionCountries' in i && Array.isArray(i.productionCountries) && i.productionCountries.length > 0
+                  ? i.productionCountries.map((c) => String(c.iso_3166_1 || '').toUpperCase())
+                  : i.originCountry || [])
+              ).filter(Boolean);
+              return codes.some((c) => allowed.has(c));
+            });
+          }
+        }
         const items = list.map((i) => this.normalizeContentItem(i, 'movie'));
         return { items, page: 1, totalPages: 1, totalResults: items.length };
       }
@@ -1340,6 +1359,7 @@ class TMDBService {
         primary_release_year: requestedYear,
         'primary_release_date.gte': options.minReleaseDate || MIN_4K_POOL_RELEASE_DATE,
         'vote_count.gte': options.minVoteCount ?? 15,
+        with_origin_country: options.withOriginCountry,
         include_adult: 'false'
       };
 
@@ -1362,6 +1382,113 @@ class TMDBService {
       ).map((i) => this.normalizeContentItem(i, 'movie'));
       return { items: list, page: 1, totalPages: 1, totalResults: list.length };
     }
+  }
+
+  /**
+   * Fetches and caches lightweight TMDB production-country metadata for a movie.
+   * TMDB /discover/movie and /search/movie omit production_countries, so Watch Test
+   * regional classification enriches candidates through this cached endpoint.
+   */
+  async getMovieCountryMetadata(id: number): Promise<{
+    productionCountries: { iso_3166_1: string; name: string }[];
+    originCountry: string[];
+    originalLanguage?: string;
+  } | null> {
+    if (!Number.isInteger(id) || id <= 0) return null;
+
+    if (!this.isConfigured()) {
+      const demo = DEMO_ITEMS.find((item) => item.id === id && item.type === 'movie');
+      if (!demo) return null;
+      const productionCountries =
+        'productionCountries' in demo && Array.isArray(demo.productionCountries)
+          ? demo.productionCountries
+              .filter((c) => c && c.iso_3166_1)
+              .map((c) => ({
+                iso_3166_1: String(c.iso_3166_1).toUpperCase(),
+                name: String(c.name || c.iso_3166_1)
+              }))
+          : [];
+      const originCountry = Array.isArray(demo.originCountry)
+        ? demo.originCountry.map((c) => String(c).toUpperCase()).filter(Boolean)
+        : productionCountries.map((c) => c.iso_3166_1);
+      return {
+        productionCountries,
+        originCountry,
+        originalLanguage: demo.originalLanguage
+      };
+    }
+
+    const cacheKey = `tmdb:movie_country:${id}`;
+    const cached = serverCache.get<{
+      productionCountries: { iso_3166_1: string; name: string }[];
+      originCountry: string[];
+      originalLanguage?: string;
+    }>(cacheKey);
+    if (cached) return cached;
+
+    try {
+      const data = await this.fetchFromTMDB<any>(`/movie/${id}`, {}, 604800);
+      if (!data || !data.id) return null;
+
+      const productionCountries = Array.isArray(data.production_countries)
+        ? data.production_countries
+            .filter((c: any) => c && c.iso_3166_1)
+            .map((c: any) => ({
+              iso_3166_1: String(c.iso_3166_1).trim().toUpperCase(),
+              name: String(c.name || c.iso_3166_1).trim()
+            }))
+        : [];
+      const originCountry: string[] = Array.isArray(data.origin_country)
+        ? Array.from(
+            new Set<string>(
+              data.origin_country
+                .map((c: any) => String(c || '').trim().toUpperCase())
+                .filter(Boolean)
+            )
+          )
+        : productionCountries.map((c: { iso_3166_1: string }) => c.iso_3166_1);
+
+      const meta = {
+        productionCountries,
+        originCountry,
+        originalLanguage: data.original_language ? String(data.original_language) : undefined
+      };
+      serverCache.set(cacheKey, meta, 604800);
+      return meta;
+    } catch {
+      return null;
+    }
+  }
+
+  async enrichMoviesWithCountryMetadata(items: ContentItem[], concurrency = 6): Promise<ContentItem[]> {
+    if (!Array.isArray(items) || items.length === 0) return items;
+    const out = [...items];
+    const step = Math.max(1, Math.min(10, concurrency));
+    for (let i = 0; i < out.length; i += step) {
+      const slice = out.slice(i, i + step);
+      const enriched = await Promise.all(
+        slice.map(async (item) => {
+          if (item.productionCountries && item.productionCountries.length > 0) {
+            return item;
+          }
+          const tmdbId = item.tmdbId || item.id;
+          const meta = await this.getMovieCountryMetadata(tmdbId);
+          if (!meta) return item;
+          return {
+            ...item,
+            productionCountries:
+              meta.productionCountries.length > 0 ? meta.productionCountries : item.productionCountries,
+            originCountry:
+              meta.originCountry.length > 0 ? meta.originCountry : item.originCountry,
+            originalLanguage: item.originalLanguage || meta.originalLanguage
+          };
+        })
+      );
+      for (let j = 0; j < enriched.length; j++) {
+        out[i + j] = enriched[j];
+      }
+    }
+    return out;
   }
 
   /**

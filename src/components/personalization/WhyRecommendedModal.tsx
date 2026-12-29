@@ -25,7 +25,7 @@ interface WhyRecommendedModalProps {
 }
 
 export const WhyRecommendedModal: React.FC<WhyRecommendedModalProps> = ({ item, isOpen, onClose }) => {
-  const { explainRecommendation, reportRecommendationOutcome, markNotInterested } = useUserData();
+  const { explainRecommendation, reportRecommendationOutcome, getContentFeedback, setContentFeedback } = useUserData();
   const { showToast } = useToast();
   const [explanation, setExplanation] = useState<{
     matchPercentage: number;
@@ -34,12 +34,10 @@ export const WhyRecommendedModal: React.FC<WhyRecommendedModalProps> = ({ item, 
     sourceRationale: string;
   } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [feedbackGiven, setFeedbackGiven] = useState<'up' | 'down' | null>(null);
 
   useEffect(() => {
     if (isOpen && item) {
       setLoading(true);
-      setFeedbackGiven(null);
       explainRecommendation(item)
         .then((res) => {
           setExplanation(res);
@@ -70,8 +68,9 @@ export const WhyRecommendedModal: React.FC<WhyRecommendedModalProps> = ({ item, 
       ? 'TV Series'
       : 'Film';
 
+  const activeFeedback = getContentFeedback(item.id, item.type);
+
   const handleFeedback = async (type: 'up' | 'down') => {
-    setFeedbackGiven(type);
     reportRecommendationOutcome({
       contentId: item.id,
       type: item.type,
@@ -79,9 +78,9 @@ export const WhyRecommendedModal: React.FC<WhyRecommendedModalProps> = ({ item, 
       surface: 'why_recommended_explainer'
     });
     if (type === 'down') {
-      await markNotInterested(item);
+      await setContentFeedback(item, 'less_like_this');
     } else {
-      showToast('Thanks! We will surface more titles matching this taste cluster.', 'info');
+      await setContentFeedback(item, 'more_like_this');
     }
   };
 
@@ -131,7 +130,7 @@ export const WhyRecommendedModal: React.FC<WhyRecommendedModalProps> = ({ item, 
           {loading ? (
             <div className="py-8 flex flex-col items-center justify-center gap-3">
               <div className="w-7 h-7 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin" />
-              <p className="text-xs text-white/50">Analyzing multi-dimensional taste signals...</p>
+              <p className="text-xs text-white/50">Checking how this fits your taste...</p>
             </div>
           ) : (
             <>
@@ -140,7 +139,7 @@ export const WhyRecommendedModal: React.FC<WhyRecommendedModalProps> = ({ item, 
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-[var(--accent)] uppercase tracking-wider flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4" />
-                    AI Taste Calibration
+                    Why We Picked This
                   </span>
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-[var(--accent)]/20 text-[var(--accent)] border border-[var(--accent)]/30">
                     {explanation?.matchPercentage ?? 85}% Match
@@ -172,7 +171,7 @@ export const WhyRecommendedModal: React.FC<WhyRecommendedModalProps> = ({ item, 
               {/* Detailed Rationale */}
               <div className="space-y-1.5 p-3.5 rounded-xl bg-white/[0.02] border border-white/5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-white/50">
-                  Engine Rationale
+                  How It Fits
                 </p>
                 <p className="text-xs text-white/80 leading-relaxed font-normal">
                   {explanation?.sourceRationale}
@@ -181,31 +180,29 @@ export const WhyRecommendedModal: React.FC<WhyRecommendedModalProps> = ({ item, 
 
               {/* Feedback Loop */}
               <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between">
-                <span className="text-xs text-white/60">Is this recommendation accurate?</span>
+                <span className="text-xs text-white/60">Want more or less like this?</span>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => handleFeedback('up')}
-                    disabled={feedbackGiven !== null}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-all cursor-pointer ${
-                      feedbackGiven === 'up'
+                      activeFeedback === 'more_like_this' || activeFeedback === 'like'
                         ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
                         : 'bg-white/5 border-white/10 text-white/80 hover:bg-emerald-500/10 hover:text-emerald-300 hover:border-emerald-500/20'
                     }`}
                   >
                     <ThumbsUp className="w-3.5 h-3.5" />
-                    <span>Accurate</span>
+                    <span>More like this</span>
                   </button>
                   <button
                     onClick={() => handleFeedback('down')}
-                    disabled={feedbackGiven !== null}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-all cursor-pointer ${
-                      feedbackGiven === 'down'
+                      activeFeedback === 'less_like_this' || activeFeedback === 'dislike'
                         ? 'bg-red-500/20 border-red-500/40 text-red-300'
                         : 'bg-white/5 border-white/10 text-white/80 hover:bg-red-500/10 hover:text-red-300 hover:border-red-500/20'
                     }`}
                   >
                     <ThumbsDown className="w-3.5 h-3.5" />
-                    <span>Not for me</span>
+                    <span>Less like this</span>
                   </button>
                 </div>
               </div>

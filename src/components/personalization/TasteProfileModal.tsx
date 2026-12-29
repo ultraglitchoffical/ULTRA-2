@@ -76,7 +76,7 @@ export const TasteProfileModal: React.FC<TasteProfileModalProps> = ({ isOpen, on
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Taste Profile and AI Intelligence"
+      aria-label="Taste Profile and Preferences"
       data-tv-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
     >
@@ -89,13 +89,10 @@ export const TasteProfileModal: React.FC<TasteProfileModalProps> = ({ isOpen, on
             </div>
             <div>
               <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                {activeProfile?.name || 'Your'} Taste Profile & AI Intelligence
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent)]/20 text-[var(--accent)] font-semibold border border-[var(--accent)]/30">
-                  Personalization 2.0
-                </span>
+                {activeProfile?.name || 'Your'} Taste Profile
               </h2>
               <p className="text-xs text-white/50">
-                Transparent multi-signal preference intelligence powered by your real behavior and explicit guidance.
+                Shaped by what you watch, rate, save, and choose in your preferences.
               </p>
             </div>
           </div>
@@ -113,9 +110,9 @@ export const TasteProfileModal: React.FC<TasteProfileModalProps> = ({ isOpen, on
         <div className="px-6 border-b border-white/[0.08] flex items-center gap-2 bg-[#0c0e13] overflow-x-auto">
           {[
             { id: 'overview', label: 'Overview & Affinities', icon: PieChart },
-            { id: 'memory', label: 'AI Taste Memory', icon: Brain },
+            { id: 'memory', label: 'Saved Taste Notes', icon: Brain },
             { id: 'settings', label: 'Tuning & Variety', icon: Sliders },
-            { id: 'audit', label: 'Audit Trail', icon: Activity }
+            { id: 'audit', label: 'Activity Log', icon: Activity }
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -148,7 +145,7 @@ export const TasteProfileModal: React.FC<TasteProfileModalProps> = ({ isOpen, on
                     <Sparkles className="w-4 h-4" />
                     <span>Direct Taste Guidance</span>
                   </div>
-                  <span className="text-[10px] text-white/40">AI-analyzed into structured signals</span>
+                  <span className="text-[10px] text-white/40">Updates your recommendations right away</span>
                 </div>
                 <form onSubmit={handleStatementSubmit} className="flex gap-2">
                   <input
@@ -173,15 +170,44 @@ export const TasteProfileModal: React.FC<TasteProfileModalProps> = ({ isOpen, on
                 </form>
               </div>
 
-              {/* AI Taste Summary statement */}
-              <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1.5">
+              {/* Taste Summary statement */}
+              <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2.5">
                 <div className="flex items-center gap-1.5 text-[var(--accent)] text-xs font-bold uppercase tracking-wider">
                   <Award className="w-4 h-4" />
-                  <span>Computed Taste Summary</span>
+                  <span>Your Taste Summary</span>
                 </div>
                 <p className="text-sm font-medium text-white/90 leading-relaxed">
-                  "{personalizationMemory?.summaryStatement || tasteProfile.tasteSummaryText}"
+                  &ldquo;{tasteProfile.synthesizedInsights?.summary || personalizationMemory?.summaryStatement || tasteProfile.tasteSummaryText}&rdquo;
                 </p>
+                {((tasteProfile.preferredCountries?.length || 0) > 0 || (tasteProfile.contentStyles?.length || 0) > 0) && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {tasteProfile.preferredCountries?.slice(0, 4).map((c) => (
+                      <span
+                        key={c.code}
+                        className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-semibold text-emerald-100"
+                      >
+                        {c.label}
+                      </span>
+                    ))}
+                    {tasteProfile.contentStyles?.slice(0, 4).map((style) => (
+                      <span
+                        key={style}
+                        className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/25 text-[10px] font-semibold text-violet-100"
+                      >
+                        {style}
+                      </span>
+                    ))}
+                    {typeof tasteProfile.popularityPreference === 'number' && (
+                      <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] font-semibold text-white/80">
+                        {tasteProfile.popularityPreference <= 35
+                          ? 'Hidden Gems Focus'
+                          : tasteProfile.popularityPreference >= 70
+                            ? 'Mainstream Hits Focus'
+                            : 'Balanced Popularity'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Top Genre Affinities & Key Metrics */}
@@ -375,7 +401,7 @@ export const TasteProfileModal: React.FC<TasteProfileModalProps> = ({ isOpen, on
                     Long-Term Validated Memory Store
                   </h4>
                   <p className="text-xs text-white/60 leading-relaxed">
-                    AI suggestions are validated against verified metadata and repeated user behaviors. Confidence scores decay naturally over time unless reinforced.
+                    Taste notes adapt from verified title metadata and repeated viewing habits. Older signals soften naturally unless reinforced.
                   </p>
                 </div>
               </div>
@@ -705,7 +731,7 @@ export const TasteProfileModal: React.FC<TasteProfileModalProps> = ({ isOpen, on
               ) : (
                 <div className="p-8 rounded-xl bg-white/[0.02] border border-white/5 text-center space-y-2">
                   <Activity className="w-8 h-8 text-white/20 mx-auto" />
-                  <p className="text-xs text-white/60">No AI audit events logged yet.</p>
+                  <p className="text-xs text-white/60">No taste activity recorded yet.</p>
                   <p className="text-[11px] text-white/40">
                     Interact with titles, add to watchlist, rate movies, or submit explicit taste statements to trigger events.
                   </p>

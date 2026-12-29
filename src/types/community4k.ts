@@ -207,9 +207,31 @@ export interface WatchTestSeenEntry {
   seenAt: string;
 }
 
+import type {
+  ProductionCountryEntry,
+  WatchTestRegion,
+  WatchTestRegionClassification,
+  WatchTestRegionCounts
+} from '../utils/watchTestRegion';
+
+export type {
+  ProductionCountryEntry,
+  WatchTestRegion,
+  WatchTestRegionClassification,
+  WatchTestRegionCounts
+};
+
 export interface WatchTestPoolItem extends Community4kMovieItem {
   isReported: boolean;
   isSeenByUser: boolean;
+  originCountry?: string[];
+  productionCountries?: ProductionCountryEntry[];
+  originalLanguage?: string;
+  regionClassification?: WatchTestRegionClassification;
+  primaryCountryCode?: string | null;
+  primaryCountryName?: string | null;
+  isCoProduction?: boolean;
+  regionLabel?: string;
 }
 
 export interface WatchTestPoolResponse {
@@ -220,6 +242,9 @@ export interface WatchTestPoolResponse {
   reportedCount: number;
   seenCount: number;
   filteredPre2016Count?: number;
+  filteredRegionCount?: number;
+  region?: WatchTestRegion;
+  regionCounts?: WatchTestRegionCounts;
   tmdbConfigured: boolean;
 }
 
@@ -243,6 +268,8 @@ export interface WatchTestNextResponse {
   maxPoolMovies: number;
   excludedReportedCount: number;
   excludedSeenCount: number;
+  region?: WatchTestRegion;
+  regionCounts?: WatchTestRegionCounts;
 }
 
 export function buildCinezoMovieEmbedUrl(tmdbId: number): string {

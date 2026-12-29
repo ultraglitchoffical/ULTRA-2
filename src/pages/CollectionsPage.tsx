@@ -464,7 +464,7 @@ export const CollectionsPage: React.FC<CollectionsPageProps> = ({
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{feroAlignEnabled ? 'Fero Taste Order: On' : 'Editorial Order'}</span>
+                <span>{feroAlignEnabled ? 'Taste Order: On' : 'Editorial Order'}</span>
               </button>
             )}
           </div>
@@ -545,7 +545,7 @@ export const CollectionsPage: React.FC<CollectionsPageProps> = ({
           {displayedCollections.map((col) => {
             const subtitlePrefix =
               col.feroHighlighted && col.tasteMatchScore
-                ? `Fero ${col.tasteMatchScore}% Taste Match — `
+                ? `${col.tasteMatchScore}% Taste Match — `
                 : '';
             return (
               <ContentRow
