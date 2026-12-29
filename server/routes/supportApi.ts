@@ -79,10 +79,25 @@ function sendErr(res: Response, err: any, fallbackCode = 'SUPPORT_ERROR') {
 function isSameOriginHeaderValid(req: Request): boolean {
   const origin = req.headers.origin;
   if (!origin) return true;
-  const appUrl = getCanonicalAppUrl();
-  if (!appUrl) return true;
+
+  // OAuth callback URL and the browser-facing app origin can differ when the
+  // app is served on a custom domain but its API runs on Cloud Run.
+  const configuredOrigins = (process.env.SUPPORT_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const allowedOrigins = configuredOrigins.length ? configuredOrigins : [getCanonicalAppUrl()].filter(Boolean);
+  if (!allowedOrigins.length) return true;
+
   try {
-    return new URL(String(origin)).origin === new URL(appUrl).origin;
+    const requestOrigin = new URL(String(origin)).origin;
+    return allowedOrigins.some((allowed) => {
+      try {
+        return new URL(allowed).origin === requestOrigin;
+      } catch {
+        return false;
+      }
+    });
   } catch {
     return false;
   }
