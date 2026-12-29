@@ -2,6 +2,7 @@
 // Always attaches a real verified Supabase/Firebase JWT Bearer token (never plain email strings).
 
 import { supabase } from '../lib/supabase';
+import { auth } from '../lib/firebase';
 import type {
   PaginatedTicketsResult,
   SupportAdminMember,
@@ -44,17 +45,40 @@ export class SupportApiError extends Error {
 async function getBearerHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
     ...extra
   };
+
+  // ULTRA+ can authenticate through Supabase OAuth or the legacy Firebase
+  // Google sign-in flow. Always refresh an absent/near-expiry Supabase session
+  // before falling back, so protected Support Desk calls carry a real JWT.
   try {
     const { data } = await supabase.auth.getSession();
-    const token = data?.session?.access_token;
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    let session = data?.session || null;
+    const expiresAtMs = session?.expires_at ? session.expires_at * 1000 : 0;
+
+    if ((!session || expiresAtMs < Date.now() + 30_000)) {
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      session = refreshed?.session || session;
+    }
+
+    if (session?.access_token) {
+      headers.Authorization = `Bearer ${session.access_token}`;
+      return headers;
     }
   } catch {
-    // Unauthenticated public calls omit Authorization header
+    // Try the active Firebase identity below.
   }
+
+  try {
+    if (auth.currentUser) {
+      const token = await auth.currentUser.getIdToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Public Support Desk requests may be unauthenticated.
+  }
+
   return headers;
 }
 
