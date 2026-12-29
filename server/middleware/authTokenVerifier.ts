@@ -34,6 +34,7 @@ const SUPABASE_ANON_KEY =
 
 const DEFAULT_ADMIN_EMAILS = [
   'victoradesina418@gmail.com',
+  'ultragltichsupport@gmail.com',
   'ultraglitchsupport@gmail.com'
 ];
 
@@ -253,10 +254,10 @@ async function verifySupabaseUserToken(token: string): Promise<VerifiedCommunity
 
   const normalizedEmail = supaUser.email.trim().toLowerCase();
   const allowlist = getAuthorizedAdminEmails();
+  // Only trust server-confirmed email timestamps (never user-mutable user_metadata.email_verified)
   const isEmailVerified = Boolean(
     supaUser.email_confirmed_at ||
-    supaUser.confirmed_at ||
-    supaUser.user_metadata?.email_verified
+    supaUser.confirmed_at
   );
 
   // Only grant admin if verified email + server-managed app_metadata or allowlist

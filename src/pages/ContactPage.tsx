@@ -1,1044 +1,888 @@
-// ULTRA+ Official Support, Contact & Copyright Desks
-// Refined portal providing direct email access, interactive intake desks,
-// and specialized DMCA / Copyright Takedown submission and template workflows.
+// ULTRA+ Customer Support Centre (/support & /contact)
+// Provides searchable Help Centre, authenticated & guest Submit a Request with attachments,
+// My Support Requests portal (with secure expiring guest link support & CSAT),
+// and the preserved structured Copyright / DMCA takedown intake & template generator.
 
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Mail,
-  ShieldAlert,
-  Lock,
-  HelpCircle,
-  MessageSquare,
-  ArrowRight,
-  Copy,
+  ArrowLeft,
+  BookOpen,
   Check,
+  Copy,
   FileText,
-  AlertTriangle,
+  LifeBuoy,
+  Paperclip,
+  Scale,
+  Search,
   Send,
-  CreditCard,
-  ShieldCheck,
-  Shield,
-  Clock,
-  ExternalLink,
-  ChevronDown,
-  Sparkles,
-  FileCheck,
-  Printer,
-  RefreshCw
+  Star,
+  ThumbsDown,
+  ThumbsUp,
+  X
 } from 'lucide-react';
-import { usePageSEO } from '../hooks/useDocumentTitle';
-import { LEGAL_CONFIG_DEFAULTS } from '../data/legalContent';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { usePageSEO } from '../hooks/useDocumentTitle';
+import {
+  fileToOutgoingAttachment,
+  supportApi,
+  type OutgoingAttachment
+} from '../services/supportService';
+import {
+  DEFAULT_SUPPORT_CATEGORIES,
+  SUPPORT_INBOX_EMAIL,
+  type SupportCategory,
+  type SupportKbArticle,
+  type SupportTicket,
+  type SupportTicketDetailResult
+} from '../types/support';
+import { formatBytes, formatDateTime, statusLabel } from '../components/admin/support/SupportCharts';
 
-export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ({ onNavigate }) => {
+type PortalTab = 'help' | 'submit' | 'requests' | 'dmca';
+
+export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = () => {
   usePageSEO({
-    title: 'Support & Copyright Takedown Desks | ULTRA+',
-    description: 'Direct email and contact desks for technical support, account inquiries, and urgent DMCA copyright takedown requests.',
-    path: '/contact',
+    title: 'Support Centre & Help Desk | ULTRA+',
+    description:
+      'Search help articles, submit a support request with attachments, track your tickets, or file a DMCA copyright takedown notice.',
+    path: '/support',
     isPrivate: false,
     breadcrumbs: [
       { name: 'Home', path: '/' },
-      { name: 'Support Desks', path: '/contact' }
+      { name: 'Support Centre', path: '/support' }
     ]
   });
 
+  const { user } = useAuth();
   const { showToast } = useToast();
+
+  const [tab, setTab] = useState<PortalTab>('help');
+  const [categories, setCategories] = useState<SupportCategory[]>([]);
+
+  // Help Centre state
+  const [kbArticles, setKbArticles] = useState<SupportKbArticle[]>([]);
+  const [kbQuery, setKbQuery] = useState('');
+  const [kbCategory, setKbCategory] = useState('all');
+  const [kbLoading, setKbLoading] = useState(true);
+  const [openArticle, setOpenArticle] = useState<{ article: SupportKbArticle; related: SupportKbArticle[] } | null>(null);
+  const [votedId, setVotedId] = useState<string | null>(null);
+
+  // Submit Request state
+  const [reqName, setReqName] = useState('');
+  const [reqEmail, setReqEmail] = useState('');
+  const [reqCategory, setReqCategory] = useState('playback_streaming');
+  const [reqSubject, setReqSubject] = useState('');
+  const [reqMessage, setReqMessage] = useState('');
+  const [reqContentRef, setReqContentRef] = useState('');
+  const [reqAttachments, setReqAttachments] = useState<OutgoingAttachment[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedResult, setSubmittedResult] = useState<{
+    ticketNumber: string;
+    guestLink?: string;
+    guestToken?: string;
+  } | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  // My Requests & Guest Lookup state
+  const [myTickets, setMyTickets] = useState<SupportTicket[]>([]);
+  const [myLoading, setMyLoading] = useState(false);
+  const [activeDetail, setActiveDetail] = useState<SupportTicketDetailResult | null>(null);
+  const [replyBody, setReplyBody] = useState('');
+  const [replying, setReplying] = useState(false);
+  const [guestTicketNumber, setGuestTicketNumber] = useState('');
+  const [guestToken, setGuestToken] = useState('');
+  const [csatScore, setCsatScore] = useState<number>(5);
+  const [csatComment, setCsatComment] = useState('');
+
+  // DMCA / Copyright intake (preserved)
+  const [dmcaOwner, setDmcaOwner] = useState('');
+  const [dmcaEmail, setDmcaEmail] = useState('');
+  const [dmcaOrg, setDmcaOrg] = useState('');
+  const [dmcaWork, setDmcaWork] = useState('');
+  const [dmcaUrl, setDmcaUrl] = useState('');
+  const [dmcaExplanation, setDmcaExplanation] = useState('');
+  const [dmcaSignature, setDmcaSignature] = useState('');
+  const [dmcaGoodFaith, setDmcaGoodFaith] = useState(false);
+  const [dmcaAccuracy, setDmcaAccuracy] = useState(false);
+  const [dmcaTemplate, setDmcaTemplate] = useState('');
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     window.scrollTo(0, 0);
+    supportApi
+      .getCategories()
+      .then(setCategories)
+      .catch(() =>
+        setCategories(
+          DEFAULT_SUPPORT_CATEGORIES.map((c, idx) => ({
+            id: `cat-${idx}`,
+            ...c,
+            isActive: true,
+            isCustomerVisible: true,
+            createdAt: '',
+            updatedAt: ''
+          }))
+        )
+      );
+
+    // Detect deep-linked guest access URL (/support?ticket=ULTRA-...&token=...)
+    const qs = new URLSearchParams(window.location.search);
+    const tNum = qs.get('ticket');
+    const tok = qs.get('token');
+    if (tNum && tok) {
+      setGuestTicketNumber(tNum);
+      setGuestToken(tok);
+      setTab('requests');
+      supportApi
+        .getGuestTicket(tNum, tok)
+        .then(setActiveDetail)
+        .catch((err) => showToast(err?.message || 'Guest link is invalid or expired.', 'error'));
+    }
   }, []);
 
-  const [copiedDesk, setCopiedDesk] = useState<string | null>(null);
-  const [selectedDeskTab, setSelectedDeskTab] = useState<'copyright' | 'general' | 'security' | 'billing' | 'directory'>('copyright');
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-  const [ticketResult, setTicketResult] = useState<{
-    ticketNumber: string;
-    agentName: string;
-    category: string;
-    replyMessage?: string;
-  } | null>(null);
+  useEffect(() => {
+    if (user) {
+      setReqEmail(user.email || '');
+      setReqName(user.name || user.email?.split('@')[0] || '');
+    }
+  }, [user]);
 
-  // Copyright / DMCA specific form state
-  const [copyrightOwner, setCopyrightOwner] = useState<string>('');
-  const [copyrightEmail, setCopyrightEmail] = useState<string>('');
-  const [copyrightOrg, setCopyrightOrg] = useState<string>('');
-  const [copyrightedWork, setCopyrightedWork] = useState<string>('');
-  const [infringingUrl, setInfringingUrl] = useState<string>('');
-  const [explanation, setExplanation] = useState<string>('');
-  const [signature, setSignature] = useState<string>('');
-  const [goodFaithChecked, setGoodFaithChecked] = useState<boolean>(false);
-  const [accuracyChecked, setAccuracyChecked] = useState<boolean>(false);
-  const [generatedTemplate, setGeneratedTemplate] = useState<string>('');
-  const [copiedTemplate, setCopiedTemplate] = useState<boolean>(false);
-
-  // General Support specific form state
-  const [generalCategory, setGeneralCategory] = useState<string>('playback');
-  const [generalSubject, setGeneralSubject] = useState<string>('');
-  const [generalMessage, setGeneralMessage] = useState<string>('');
-  const [senderName, setSenderName] = useState<string>('');
-  const [senderEmail, setSenderEmail] = useState<string>('');
-
-  const primarySupportEmail = LEGAL_CONFIG_DEFAULTS.contacts.supportEmail || 'ultraglitchsupport@gmail.com';
-  const copyrightDeskEmail = LEGAL_CONFIG_DEFAULTS.contacts.copyrightEmail || 'ultraglitchsupport@gmail.com';
-
-  const handleNav = (path: string) => {
-    if (onNavigate) {
-      onNavigate(path);
-    } else {
-      window.location.href = path;
+  const loadKb = async () => {
+    setKbLoading(true);
+    try {
+      const list = await supportApi.listKbArticles({
+        category: kbCategory === 'all' ? undefined : kbCategory,
+        search: kbQuery.trim() || undefined
+      });
+      setKbArticles(list);
+    } catch {
+      setKbArticles([]);
+    } finally {
+      setKbLoading(false);
     }
   };
 
-  const copyToClipboard = (text: string, deskKey: string) => {
+  useEffect(() => {
+    if (tab === 'help') loadKb();
+  }, [tab, kbCategory]);
+
+  const loadMyTickets = async () => {
+    if (!user) return;
+    setMyLoading(true);
+    try {
+      const res = await supportApi.listMyTickets();
+      setMyTickets(res.items);
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to load your support requests.', 'error');
+    } finally {
+      setMyLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'requests' && user) loadMyTickets();
+  }, [tab, user]);
+
+  const copyText = (text: string, key: string) => {
     navigator.clipboard.writeText(text);
-    setCopiedDesk(deskKey);
-    showToast(`Copied ${text} to clipboard`, 'info');
-    setTimeout(() => setCopiedDesk(null), 2500);
+    setCopiedKey(key);
+    showToast('Copied to clipboard', 'info');
+    window.setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  // Generate compliant DMCA takedown email template
-  const handleGenerateDmcaTemplate = () => {
-    const template = `To: ${copyrightDeskEmail}
-Subject: [DMCA TAKEDOWN NOTICE] Infringement Notice for ${copyrightedWork || '[Title of Copyrighted Work]'}
-
-Dear ULTRA+ Copyright & Takedown Desk,
-
-This letter serves as formal notification pursuant to the Digital Millennium Copyright Act (17 U.S.C. § 512(c)) and applicable international intellectual property treaties.
-
-1. IDENTIFICATION OF COPYRIGHT OWNER:
-Name of Rightsholder or Authorized Representative: ${copyrightOwner || '[Full Legal Name]'}
-Organization / Production Entity: ${copyrightOrg || '[Company / Studio / Production House]'}
-Contact Email: ${copyrightEmail || '[Your Contact Email]'}
-
-2. IDENTIFICATION OF COPYRIGHTED WORK:
-Description: ${copyrightedWork || '[Detailed description of the copyrighted movie, TV episode, or audio work]'}
-
-3. LOCATION OF ALLEGED INFRINGING CONTENT:
-Alleged URL or Content Identifier: ${infringingUrl || '[Specific URL, Page Link, or TMDB reference on ULTRA+]'}
-
-4. DETAILS OF THE ALLEGED INFRINGEMENT:
-${explanation || '[Details explaining why this content is unauthorized]'}
-
-5. STATEMENT OF GOOD FAITH & ACCURACY (UNDER PENALTY OF PERJURY):
-- I have a good faith belief that the use of the material in the manner complained of is not authorized by the copyright owner, its agent, or the law.
-- The information in this notification is accurate, and under penalty of perjury, I state that I am the copyright owner or an agent authorized to act on behalf of the owner of an exclusive right that is allegedly infringed.
-
-6. ELECTRONIC SIGNATURE:
-/s/ ${signature || copyrightOwner || '[Your Full Legal Name]'}
-Date: ${new Date().toLocaleDateString()}`;
-
-    setGeneratedTemplate(template);
-    showToast('DMCA Email Template Generated!', 'info');
-  };
-
-  const copyTemplateToClipboard = () => {
-    if (!generatedTemplate) return;
-    navigator.clipboard.writeText(generatedTemplate);
-    setCopiedTemplate(true);
-    showToast('Copied DMCA notice to clipboard. You can now paste into your email client.', 'info');
-    setTimeout(() => setCopiedTemplate(false), 2500);
-  };
-
-  // Handle Copyright Form Submission
-  const handleCopyrightSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!copyrightOwner.trim() || !copyrightEmail.trim() || !copyrightedWork.trim() || !infringingUrl.trim() || !signature.trim()) {
-      showToast('Please fill in all required fields including your electronic signature.', 'error');
-      return;
-    }
-
-    if (!goodFaithChecked || !accuracyChecked) {
-      showToast('You must agree to both legal statements under penalty of perjury.', 'error');
-      return;
-    }
-
-    setIsSubmitting(true);
-    setTicketResult(null);
-
-    const formalMessage = `FORMAL DMCA COPYRIGHT TAKEDOWN NOTICE\n\n` +
-      `Rightsholder / Representative: ${copyrightOwner}\n` +
-      `Organization: ${copyrightOrg || 'Individual Rightsholder'}\n` +
-      `Contact Email: ${copyrightEmail}\n` +
-      `Original Copyrighted Work: ${copyrightedWork}\n` +
-      `Alleged Infringing Location / URL: ${infringingUrl}\n` +
-      `Good Faith & Perjury Confirmation: Affirmed under penalty of perjury\n` +
-      `Electronic Signature: /s/ ${signature}\n\n` +
-      `Explanation & Details:\n${explanation || 'Immediate removal requested.'}`;
-
+  const handlePickFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
     try {
-      // 1. Post to legal copyright notice intake endpoint
-      try {
-        await fetch('/api/legal/copyright-notice', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            claimantName: copyrightOwner,
-            claimantEmail: copyrightEmail,
-            organization: copyrightOrg,
-            copyrightedWork,
-            infringingUrls: infringingUrl,
-            explanation: explanation || 'Formal DMCA Takedown Request',
-            ownershipStatement: goodFaithChecked,
-            accuracyStatement: accuracyChecked,
-            signature
-          })
-        });
-      } catch (err) {
-        console.warn('Notice secondary store info:', err);
+      const encoded = await Promise.all(files.slice(0, 5).map(fileToOutgoingAttachment));
+      setReqAttachments((prev) => [...prev, ...encoded].slice(0, 5));
+    } catch (err: any) {
+      showToast(err?.message || 'Could not read attachment.', 'error');
+    }
+  };
+
+  const handleSubmitRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const res = await supportApi.submitTicket({
+        name: reqName.trim() || 'ULTRA+ User',
+        email: reqEmail.trim(),
+        subject: reqSubject.trim(),
+        message: reqMessage.trim(),
+        categorySlug: reqCategory,
+        source: 'support_centre',
+        contentRef: reqContentRef.trim() || undefined,
+        pageUrl: window.location.href,
+        attachments: reqAttachments
+      });
+      const guestLink = res.guestAccessToken
+        ? `${window.location.origin}/support?ticket=${encodeURIComponent(res.ticket.ticketNumber)}&token=${encodeURIComponent(res.guestAccessToken)}`
+        : undefined;
+      setSubmittedResult({
+        ticketNumber: res.ticket.ticketNumber,
+        guestLink,
+        guestToken: res.guestAccessToken
+      });
+      setReqSubject('');
+      setReqMessage('');
+      setReqContentRef('');
+      setReqAttachments([]);
+      showToast(`Request logged as ${res.ticket.ticketNumber}`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not submit request.', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGuestLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!guestTicketNumber.trim() || !guestToken.trim()) return;
+    try {
+      const d = await supportApi.getGuestTicket(guestTicketNumber.trim(), guestToken.trim());
+      setActiveDetail(d);
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to verify guest access token.', 'error');
+    }
+  };
+
+  const handleReplyActive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDetail || !replyBody.trim()) return;
+    setReplying(true);
+    try {
+      if (user && activeDetail.ticket.userId === user.id) {
+        await supportApi.replyMyTicket(activeDetail.ticket.id, replyBody.trim());
+        setActiveDetail(await supportApi.getMyTicketDetail(activeDetail.ticket.id));
+      } else if (guestToken) {
+        await supportApi.replyGuestTicket(activeDetail.ticket.ticketNumber, guestToken, replyBody.trim());
+        setActiveDetail(await supportApi.getGuestTicket(activeDetail.ticket.ticketNumber, guestToken));
       }
-
-      // 2. Post to support ticketing desk
-      const res = await fetch('/api/support/tickets', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: copyrightOwner,
-          email: copyrightEmail,
-          subject: `[DMCA TAKEDOWN NOTICE] ${copyrightedWork}`,
-          message: formalMessage,
-          source: 'copyright_form'
-        })
-      });
-
-      if (!res.ok) throw new Error('Submission failed');
-      const json = await res.json();
-
-      setTicketResult({
-        ticketNumber: json.data?.ticket?.ticketNumber || `DMCA-${Date.now().toString().slice(-6)}`,
-        agentName: json.data?.ticket?.assignedAgentName || 'Legal Intake Operations',
-        category: 'copyright_takedown',
-        replyMessage: json.data?.replyMessage || 'Your notice has been recorded and flagged for urgent legal review. An email confirmation has been dispatched.'
-      });
-
-      showToast('Copyright Takedown Notice successfully logged.', 'info');
-    } catch {
-      showToast(`Online logging busy. Please send directly to ${copyrightDeskEmail}`, 'error');
+      setReplyBody('');
+      showToast('Reply sent.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to send reply.', 'error');
     } finally {
-      setIsSubmitting(false);
+      setReplying(false);
     }
   };
 
-  // Handle General / Technical Support Form Submission
-  const handleGeneralSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmitCsat = async () => {
+    if (!activeDetail) return;
+    try {
+      if (user && activeDetail.ticket.userId === user.id) {
+        await supportApi.submitMyTicketCsat(activeDetail.ticket.id, csatScore, csatComment);
+        setActiveDetail(await supportApi.getMyTicketDetail(activeDetail.ticket.id));
+      } else if (guestToken) {
+        await supportApi.submitGuestCsat(activeDetail.ticket.ticketNumber, guestToken, csatScore, csatComment);
+        setActiveDetail(await supportApi.getGuestTicket(activeDetail.ticket.ticketNumber, guestToken));
+      }
+      showToast('Thank you for rating our support.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not submit rating.', 'error');
+    }
+  };
 
-    if (!senderName.trim() || !senderEmail.trim() || !generalSubject.trim() || !generalMessage.trim()) {
-      showToast('Please fill in your name, email, subject, and message.', 'error');
+  const handleGenerateDmcaTemplate = () => {
+    const tpl = `To: ${SUPPORT_INBOX_EMAIL}
+Subject: [DMCA TAKEDOWN NOTICE] ${dmcaWork || '[Title of Work]'}
+
+Rightsholder / Representative: ${dmcaOwner || '[Full Legal Name]'}
+Organization: ${dmcaOrg || '[Organization]'}
+Contact Email: ${dmcaEmail || '[Email]'}
+
+Copyrighted Work: ${dmcaWork || '[Description of copyrighted work]'}
+Alleged Infringing URL / Reference: ${dmcaUrl || '[Specific URL or identifier]'}
+
+Explanation:
+${dmcaExplanation || '[Details explaining why this content is unauthorized]'}
+
+Good Faith Statement: I have a good faith belief that the use of the material in the manner complained of is not authorized by the copyright owner, its agent, or the law.
+Accuracy Statement: Under penalty of perjury, the information in this notification is accurate and I am authorized to act on behalf of the copyright owner.
+
+Electronic Signature: ${dmcaSignature || '[Full Legal Name]'}
+Date: ${new Date().toISOString().slice(0, 10)}`;
+    setDmcaTemplate(tpl);
+  };
+
+  const handleSubmitDmca = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dmcaGoodFaith || !dmcaAccuracy) {
+      showToast('Please confirm both required legal declarations.', 'error');
       return;
     }
-
-    setIsSubmitting(true);
-    setTicketResult(null);
-
+    setSubmitting(true);
     try {
-      const res = await fetch('/api/support/tickets', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: senderName,
-          email: senderEmail,
-          subject: `[${generalCategory.toUpperCase()}] ${generalSubject}`,
-          message: generalMessage,
-          source: 'contact_form'
-        })
+      const res = await supportApi.submitTicket({
+        name: dmcaOwner.trim(),
+        email: dmcaEmail.trim(),
+        subject: `[DMCA] Takedown Notice: ${dmcaWork.trim() || 'Copyright Request'}`,
+        categorySlug: 'copyright_dmca',
+        priority: 'urgent',
+        source: 'dmca_form',
+        contentRef: dmcaUrl.trim(),
+        message: [
+          `Organization: ${dmcaOrg || 'N/A'}`,
+          `Copyrighted Work: ${dmcaWork}`,
+          `Infringing URL / Ref: ${dmcaUrl}`,
+          `Explanation: ${dmcaExplanation}`,
+          `Electronic Signature: ${dmcaSignature}`,
+          `Good Faith & Perjury Declarations: Confirmed`
+        ].join('\n')
       });
-
-      if (!res.ok) throw new Error('Submission failed');
-      const json = await res.json();
-
-      setTicketResult({
-        ticketNumber: json.data?.ticket?.ticketNumber || `TKT-${Date.now().toString().slice(-6)}`,
-        agentName: json.data?.ticket?.assignedAgentName || 'AI Support Operations',
-        category: generalCategory,
-        replyMessage: json.data?.replyMessage || 'Your inquiry has been logged. Our AI support desk has prioritized your ticket.'
-      });
-
-      showToast('Support ticket logged successfully!', 'info');
-      setGeneralSubject('');
-      setGeneralMessage('');
-    } catch {
-      showToast(`Could not log ticket. Please email ${primarySupportEmail} directly.`, 'error');
+      setSubmittedResult({ ticketNumber: res.ticket.ticketNumber });
+      setTab('submit');
+      showToast(`DMCA notice logged under ${res.ticket.ticketNumber}`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to submit DMCA notice.', 'error');
     } finally {
-      setIsSubmitting(false);
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[var(--ultra-bg-primary)] text-[var(--ultra-text-primary)] pt-24 pb-28 font-sans">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-        
-        {/* Header Hero Section */}
-        <div className="text-center space-y-4 max-w-3xl mx-auto">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-purple-950/60 border border-purple-500/30 text-purple-300 text-xs font-bold uppercase tracking-wider">
-            <Mail className="w-3.5 h-3.5 text-purple-400" />
-            <span>Official Support Desks &amp; Email Intake</span>
+    <div className="min-h-screen bg-[#090C12] text-slate-100 pt-24 pb-20 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-5xl mx-auto space-y-8">
+        {/* Header */}
+        <header className="space-y-3 border-b border-white/[0.08] pb-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">ULTRA+ Support Centre</h1>
+              <p className="text-sm text-slate-400 mt-1">
+                Search help guides, submit a ticket, track your conversations, or file a copyright notice.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => copyText(SUPPORT_INBOX_EMAIL, 'mailbox')}
+              className="px-3 py-2 rounded-lg border border-white/[0.08] bg-[#0F131A] text-xs font-mono text-slate-300 hover:text-white cursor-pointer flex items-center gap-2"
+            >
+              <span>{SUPPORT_INBOX_EMAIL}</span>
+              {copiedKey === 'mailbox' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-500" />}
+            </button>
           </div>
 
-          <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black text-white tracking-tight">
-            Support &amp; Copyright Contact Desks
-          </h1>
-
-          <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed max-w-2xl mx-auto">
-            Direct communications hub for technical support, player assistance, account security, and formal DMCA copyright takedown requests. Contact our desks online or via direct email.
-          </p>
-        </div>
-
-        {/* Quick Email Cards Grid (Direct Contact for All Desks) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-tv-zone="contact-desk-cards">
-          
-          {/* Card 1: Copyright & DMCA Takedowns Desk */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-b from-red-950/40 to-zinc-900 border border-red-700/50 space-y-3 flex flex-col justify-between shadow-lg relative overflow-hidden">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="w-9 h-9 rounded-xl bg-red-950/80 border border-red-600/40 text-red-400 flex items-center justify-center">
-                  <ShieldAlert className="w-4 h-4" />
-                </div>
-                <span className="px-2 py-0.5 rounded-full bg-red-950 text-red-300 border border-red-800 text-[9px] font-bold uppercase tracking-wider">
-                  Urgent Priority
-                </span>
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white">Copyright &amp; Takedown</h3>
-                <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
-                  DMCA notices &amp; intellectual property claims.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-zinc-800/80 space-y-2">
-              <div className="text-[11px] font-mono text-red-300 truncate font-semibold">
-                {copyrightDeskEmail}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <a
-                  href={`mailto:${copyrightDeskEmail}?subject=${encodeURIComponent('[DMCA TAKEDOWN NOTICE] Urgent Infringement Claim')}`}
-                  className="flex-1 py-1.5 px-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold text-center transition-colors flex items-center justify-center gap-1"
-                >
-                  <Mail className="w-3 h-3" />
-                  <span>Email Desk</span>
-                </a>
+          <nav aria-label="Support Centre sections" className="flex flex-wrap gap-1 pt-2">
+            {(
+              [
+                { id: 'help', label: 'Help Centre', icon: BookOpen },
+                { id: 'submit', label: 'Submit a Request', icon: LifeBuoy },
+                { id: 'requests', label: 'My Support Requests', icon: FileText },
+                { id: 'dmca', label: 'Copyright & DMCA', icon: Scale }
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
                 <button
-                  onClick={() => copyToClipboard(copyrightDeskEmail, 'copyright')}
-                  className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors cursor-pointer"
-                  title="Copy Copyright Email"
+                  key={item.id}
+                  type="button"
+                  onClick={() => { setTab(item.id); setSubmittedResult(null); }}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                    tab === item.id ? 'bg-white text-slate-950' : 'text-slate-400 hover:text-white hover:bg-white/[0.05]'
+                  }`}
                 >
-                  {copiedDesk === 'copyright' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </header>
+
+        {/* TAB 1: HELP CENTRE */}
+        {tab === 'help' && (
+          <section className="space-y-6">
+            {openArticle ? (
+              <article className="p-6 rounded-xl border border-white/[0.08] bg-[#0F131A] space-y-5">
+                <button
+                  type="button"
+                  onClick={() => setOpenArticle(null)}
+                  className="text-xs text-slate-400 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Back to articles
+                </button>
+                <div className="space-y-1">
+                  <p className="text-[11px] uppercase tracking-wider text-slate-500">{openArticle.article.category}</p>
+                  <h2 className="text-xl font-semibold text-white">{openArticle.article.title}</h2>
+                </div>
+                <div className="text-sm text-slate-300 whitespace-pre-wrap leading-relaxed border-t border-white/[0.06] pt-4">
+                  {openArticle.article.content}
+                </div>
+
+                <div className="pt-4 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <span className="text-slate-400">Was this article helpful?</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={votedId === openArticle.article.id}
+                      onClick={async () => {
+                        await supportApi.voteKbArticle(openArticle.article.id, true).catch(() => {});
+                        setVotedId(openArticle.article.id);
+                        showToast('Thanks for your feedback.', 'info');
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-white/[0.08] text-slate-200 hover:bg-white/[0.05] cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <ThumbsUp className="w-3.5 h-3.5" /> Yes ({openArticle.article.helpfulCount})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={votedId === openArticle.article.id}
+                      onClick={async () => {
+                        await supportApi.voteKbArticle(openArticle.article.id, false).catch(() => {});
+                        setVotedId(openArticle.article.id);
+                        showToast('Thanks — we will improve this guide.', 'info');
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-white/[0.08] text-slate-200 hover:bg-white/[0.05] cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <ThumbsDown className="w-3.5 h-3.5" /> No ({openArticle.article.unhelpfulCount})
+                    </button>
+                  </div>
+                </div>
+              </article>
+            ) : (
+              <>
+                <form
+                  onSubmit={(e) => { e.preventDefault(); loadKb(); }}
+                  className="flex flex-wrap gap-2"
+                >
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={kbQuery}
+                      onChange={(e) => setKbQuery(e.target.value)}
+                      placeholder="Search help articles (e.g. playback, watch party, account)..."
+                      className="w-full pl-9 pr-3 py-2.5 rounded-lg bg-[#0F131A] border border-white/[0.08] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-slate-500"
+                    />
+                  </div>
+                  <select
+                    value={kbCategory}
+                    onChange={(e) => setKbCategory(e.target.value)}
+                    className="px-3 py-2.5 rounded-lg bg-[#0F131A] border border-white/[0.08] text-sm text-slate-200"
+                  >
+                    <option value="all">All topics</option>
+                    <option value="playback">Playback</option>
+                    <option value="accounts">Accounts</option>
+                    <option value="legal">Legal & DMCA</option>
+                    <option value="security">Security</option>
+                    <option value="general">General</option>
+                  </select>
+                  <button type="submit" className="px-4 py-2.5 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer">
+                    Search
+                  </button>
+                </form>
+
+                {kbLoading ? (
+                  <p className="text-xs text-slate-500 py-8 text-center">Loading help articles...</p>
+                ) : kbArticles.length === 0 ? (
+                  <div className="p-8 rounded-xl border border-white/[0.08] bg-[#0F131A] text-center space-y-3">
+                    <p className="text-sm text-slate-300">No published help articles match your search yet.</p>
+                    <button
+                      type="button"
+                      onClick={() => setTab('submit')}
+                      className="px-4 py-2 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer"
+                    >
+                      Submit a Support Request
+                    </button>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded-xl bg-[#0F131A]">
+                    {kbArticles.map((art) => (
+                      <button
+                        key={art.id}
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            setOpenArticle(await supportApi.getKbArticle(art.slug));
+                          } catch {
+                            setOpenArticle({ article: art, related: [] });
+                          }
+                        }}
+                        className="w-full p-5 text-left hover:bg-white/[0.03] transition-colors cursor-pointer space-y-1"
+                      >
+                        <p className="text-[11px] text-slate-500 uppercase tracking-wide">{art.category}</p>
+                        <h3 className="text-sm font-semibold text-white">{art.title}</h3>
+                        <p className="text-xs text-slate-400 line-clamp-2">{art.summary || art.content}</p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {/* TAB 2: SUBMIT A REQUEST */}
+        {tab === 'submit' && (
+          <section className="max-w-2xl">
+            {submittedResult ? (
+              <div className="p-6 rounded-xl border border-emerald-500/30 bg-emerald-950/15 space-y-4">
+                <h2 className="text-lg font-semibold text-white">Request Received</h2>
+                <p className="text-sm text-slate-300">
+                  Your ticket reference is{' '}
+                  <strong className="font-mono text-white">{submittedResult.ticketNumber}</strong>.
+                </p>
+                {submittedResult.guestLink && (
+                  <div className="space-y-2 pt-2 border-t border-white/[0.08]">
+                    <p className="text-xs text-slate-300">
+                      Save this secure private link to check replies and respond without creating an account:
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-[11px] font-mono text-slate-300 truncate">
+                        {submittedResult.guestLink}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => copyText(submittedResult.guestLink!, 'guest')}
+                        className="px-3 py-2 rounded-lg border border-white/10 text-xs text-white cursor-pointer shrink-0"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSubmittedResult(null)}
+                  className="px-4 py-2 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer"
+                >
+                  Submit Another Request
                 </button>
               </div>
-            </div>
-          </div>
-
-          {/* Card 2: General & Technical Support Desk */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3 flex flex-col justify-between shadow-lg">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="w-9 h-9 rounded-xl bg-purple-950/80 border border-purple-600/40 text-purple-400 flex items-center justify-center">
-                  <HelpCircle className="w-4 h-4" />
-                </div>
-                <span className="px-2 py-0.5 rounded-full bg-purple-950 text-purple-300 border border-purple-800 text-[9px] font-bold uppercase tracking-wider">
-                  24/7 AI Triage
-                </span>
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white">General &amp; Technical</h3>
-                <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
-                  Playback, stream servers &amp; app features.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-zinc-800/80 space-y-2">
-              <div className="text-[11px] font-mono text-purple-300 truncate font-semibold">
-                {primarySupportEmail}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <a
-                  href={`mailto:${primarySupportEmail}?subject=${encodeURIComponent('ULTRA+ Technical Support Inquiry')}`}
-                  className="flex-1 py-1.5 px-2.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold text-center transition-colors flex items-center justify-center gap-1"
-                >
-                  <Mail className="w-3 h-3" />
-                  <span>Email Desk</span>
-                </a>
-                <button
-                  onClick={() => copyToClipboard(primarySupportEmail, 'general')}
-                  className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors cursor-pointer"
-                  title="Copy Support Email"
-                >
-                  {copiedDesk === 'general' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Card 3: Account Security & Privacy Desk */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3 flex flex-col justify-between shadow-lg">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="w-9 h-9 rounded-xl bg-indigo-950/80 border border-indigo-600/40 text-indigo-400 flex items-center justify-center">
-                  <Lock className="w-4 h-4" />
-                </div>
-                <span className="px-2 py-0.5 rounded-full bg-indigo-950 text-indigo-300 border border-indigo-800 text-[9px] font-bold uppercase tracking-wider">
-                  Security
-                </span>
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white">Security &amp; Privacy</h3>
-                <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
-                  Account recovery &amp; data deletion rights.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-zinc-800/80 space-y-2">
-              <div className="text-[11px] font-mono text-indigo-300 truncate font-semibold">
-                {LEGAL_CONFIG_DEFAULTS.contacts.securityEmail || primarySupportEmail}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <a
-                  href={`mailto:${LEGAL_CONFIG_DEFAULTS.contacts.securityEmail || primarySupportEmail}?subject=${encodeURIComponent('Security / Privacy Request')}`}
-                  className="flex-1 py-1.5 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold text-center transition-colors flex items-center justify-center gap-1"
-                >
-                  <Mail className="w-3 h-3" />
-                  <span>Email Desk</span>
-                </a>
-                <button
-                  onClick={() => copyToClipboard(LEGAL_CONFIG_DEFAULTS.contacts.securityEmail || primarySupportEmail, 'security')}
-                  className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors cursor-pointer"
-                  title="Copy Security Email"
-                >
-                  {copiedDesk === 'security' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Card 4: Non-Commercial & Voluntary Support Desk */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3 flex flex-col justify-between shadow-lg">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="w-9 h-9 rounded-xl bg-emerald-950/80 border border-emerald-600/40 text-emerald-400 flex items-center justify-center">
-                  <CreditCard className="w-4 h-4" />
-                </div>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 text-[9px] font-bold uppercase tracking-wider">
-                  Free &amp; Non-Commercial
-                </span>
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-white">Voluntary Support &amp; Legal</h3>
-                <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
-                  Optional Patreon inquiries &amp; TMDB non-commercial questions (no paid tiers).
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-zinc-800/80 space-y-2">
-              <div className="text-[11px] font-mono text-emerald-300 truncate font-semibold">
-                {primarySupportEmail}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <a
-                  href={`mailto:${primarySupportEmail}?subject=${encodeURIComponent('ULTRA+ Voluntary Support / Legal Inquiry')}`}
-                  className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold text-center transition-colors flex items-center justify-center gap-1"
-                >
-                  <Mail className="w-3 h-3" />
-                  <span>Email Desk</span>
-                </a>
-                <button
-                  onClick={() => copyToClipboard(primarySupportEmail, 'billing')}
-                  className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors cursor-pointer"
-                  title="Copy Desk Email"
-                >
-                  {copiedDesk === 'billing' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-          </div>
-
-        </div>
-
-        {/* Interactive Support & Takedown Desk Workspace */}
-        <div className="p-6 sm:p-8 rounded-3xl bg-zinc-900/90 border border-zinc-800/90 shadow-2xl space-y-6 backdrop-blur-xl">
-          
-          {/* Workspace Tabs */}
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-4">
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar" data-tv-zone="contact-tabs">
-              <button
-                onClick={() => setSelectedDeskTab('copyright')}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  selectedDeskTab === 'copyright'
-                    ? 'bg-red-600 text-white shadow-lg shadow-red-950/50'
-                    : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-white'
-                }`}
-              >
-                <ShieldAlert className="w-3.5 h-3.5" />
-                <span>Copyright &amp; DMCA Takedowns</span>
-              </button>
-
-              <button
-                onClick={() => setSelectedDeskTab('general')}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  selectedDeskTab === 'general'
-                    ? 'bg-purple-600 text-white shadow-lg shadow-purple-950/50'
-                    : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-white'
-                }`}
-              >
-                <HelpCircle className="w-3.5 h-3.5" />
-                <span>Technical &amp; Playback Support</span>
-              </button>
-
-              <button
-                onClick={() => setSelectedDeskTab('directory')}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  selectedDeskTab === 'directory'
-                    ? 'bg-zinc-700 text-white'
-                    : 'bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-white'
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>All Desks Directory</span>
-              </button>
-            </div>
-
-            <span className="text-[11px] text-zinc-400 flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Direct Email: <strong className="text-white font-mono">{primarySupportEmail}</strong></span>
-            </span>
-          </div>
-
-          {/* Ticket Submission Success Banner */}
-          {ticketResult && (
-            <div className="p-5 rounded-2xl bg-purple-950/80 border border-purple-500/80 space-y-3 animate-fade-in">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                  <h3 className="text-sm font-bold text-white">
-                    Desk Ticket #{ticketResult.ticketNumber} Logged
-                  </h3>
-                </div>
-                <span className="px-2 py-0.5 rounded-md bg-purple-900 text-purple-200 text-[10px] font-mono">
-                  Agent: {ticketResult.agentName}
-                </span>
-              </div>
-
-              {ticketResult.replyMessage && (
-                <div className="p-3 rounded-xl bg-zinc-950/90 border border-zinc-800 text-xs text-zinc-200 font-mono whitespace-pre-wrap leading-relaxed">
-                  {ticketResult.replyMessage}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* TAB 1: Copyright & DMCA Takedown Form */}
-          {selectedDeskTab === 'copyright' && (
-            <div className="space-y-6">
-              <div className="p-4 rounded-2xl bg-red-950/50 border border-red-700/60 space-y-2">
-                <div className="flex items-center gap-2 text-red-300 font-bold text-xs">
-                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                  <span>Formal DMCA &amp; Intellectual Property Notice Guidelines</span>
-                </div>
-                <p className="text-xs text-red-200/90 leading-relaxed">
-                  ULTRA+ respects intellectual property rights and acts expeditiously to review valid takedown requests. Please provide your legal authorization, specific content links, and an electronic signature. Inquiries sent via this form or to <strong className="font-mono text-white">{copyrightDeskEmail}</strong> receive urgent priority review.
-                </p>
-              </div>
-
-              <form onSubmit={handleCopyrightSubmit} className="space-y-4" data-tv-zone="contact-copyright-form">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                      Rightsholder / Authorized Agent Legal Name <span className="text-red-400">*</span>
-                    </label>
+            ) : (
+              <form onSubmit={handleSubmitRequest} className="p-6 rounded-xl border border-white/[0.08] bg-[#0F131A] space-y-4">
+                <h2 className="text-base font-semibold text-white">Submit a Support Request</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1 text-xs">
+                    <span className="text-slate-400">Your Name</span>
                     <input
                       type="text"
                       required
-                      value={copyrightOwner}
-                      onChange={(e) => setCopyrightOwner(e.target.value)}
-                      placeholder="e.g. Jane Doe or Warner Media Legal Dept."
-                      className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-red-500"
+                      value={reqName}
+                      onChange={(e) => setReqName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-white"
                     />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                      Your Official Contact Email Address <span className="text-red-400">*</span>
-                    </label>
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="text-slate-400">Contact Email</span>
                     <input
                       type="email"
                       required
-                      value={copyrightEmail}
-                      onChange={(e) => setCopyrightEmail(e.target.value)}
-                      placeholder="e.g. copyright@studio.com"
-                      className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-red-500"
+                      value={reqEmail}
+                      onChange={(e) => setReqEmail(e.target.value)}
+                      readOnly={Boolean(user?.email)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-white read-only:opacity-75"
                     />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                      Company / Studio / Organization Name
-                    </label>
-                    <input
-                      type="text"
-                      value={copyrightOrg}
-                      onChange={(e) => setCopyrightOrg(e.target.value)}
-                      placeholder="e.g. Universal Pictures, Sony Music, Independent"
-                      className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-red-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                      Copyrighted Work Title or Identification <span className="text-red-400">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={copyrightedWork}
-                      onChange={(e) => setCopyrightedWork(e.target.value)}
-                      placeholder="e.g. Motion Picture 'Dune: Part Two'"
-                      className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-red-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                    Alleged Infringing Location, Title URL or TMDB Identifier <span className="text-red-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={infringingUrl}
-                    onChange={(e) => setInfringingUrl(e.target.value)}
-                    placeholder="e.g. https://example.com/watch/movie/693134 or Title: Dune 2"
-                    className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-red-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                    Details of the Infringement / Additional Information
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={explanation}
-                    onChange={(e) => setExplanation(e.target.value)}
-                    placeholder="Specify the nature of the unauthorized content, license details, or specific requested action..."
-                    className="w-full p-4 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-red-500 font-sans"
-                  />
-                </div>
-
-                {/* Perjury & Good Faith Attestation Checks */}
-                <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2.5">
-                  <label className="flex items-start gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      required
-                      checked={goodFaithChecked}
-                      onChange={(e) => setGoodFaithChecked(e.target.checked)}
-                      className="mt-0.5 w-4 h-4 rounded bg-zinc-900 border-zinc-700 text-red-600 focus:ring-red-500"
-                    />
-                    <span className="text-xs text-zinc-300 leading-relaxed">
-                      I have a good faith belief that use of the material in the manner complained of is not authorized by the copyright owner, its agent, or the law.
-                    </span>
-                  </label>
-
-                  <label className="flex items-start gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      required
-                      checked={accuracyChecked}
-                      onChange={(e) => setAccuracyChecked(e.target.checked)}
-                      className="mt-0.5 w-4 h-4 rounded bg-zinc-900 border-zinc-700 text-red-600 focus:ring-red-500"
-                    />
-                    <span className="text-xs text-zinc-300 leading-relaxed">
-                      I state under penalty of perjury that the information in this notification is accurate and that I am the copyright owner or authorized to act on behalf of the owner.
-                    </span>
                   </label>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-red-300 mb-1">
-                    Electronic Signature (Type Full Legal Name) <span className="text-red-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={signature}
-                    onChange={(e) => setSignature(e.target.value)}
-                    placeholder="e.g. /s/ Jane Elizabeth Doe"
-                    className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white font-mono focus:outline-none focus:border-red-500"
-                  />
-                </div>
-
-                {/* Action Buttons */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="submit"
-                      disabled={isSubmitting}
-                      className="px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs shadow-lg shadow-red-950/50 transition-all cursor-pointer flex items-center gap-2"
-                    >
-                      <ShieldAlert className="w-4 h-4" />
-                      <span>{isSubmitting ? 'Logging Notice...' : 'Submit Takedown Notice'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleGenerateDmcaTemplate}
-                      className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-red-400" />
-                      <span>Generate Email Template</span>
-                    </button>
-                  </div>
-
-                  <a
-                    href={`mailto:${copyrightDeskEmail}?subject=${encodeURIComponent(
-                      `[DMCA TAKEDOWN NOTICE] ${copyrightedWork || 'Infringement Claim'}`
-                    )}&body=${encodeURIComponent(
-                      generatedTemplate || `Dear ULTRA+ Copyright Desk,\n\nI am writing to formally request the takedown of copyrighted material under the DMCA.\n\nWork: ${copyrightedWork}\nURL: ${infringingUrl}\nRightsholder: ${copyrightOwner}\nSignature: ${signature}\n`
-                    )}`}
-                    className="text-xs text-red-400 hover:underline flex items-center gap-1 font-mono"
-                  >
-                    <span>Open in your Email App</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-              </form>
-
-              {/* Generated Template Box */}
-              {generatedTemplate && (
-                <div className="p-4 rounded-2xl bg-zinc-950 border border-red-900/60 space-y-3 animate-fade-in">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-red-300 flex items-center gap-1.5">
-                      <FileCheck className="w-4 h-4 text-emerald-400" />
-                      <span>Formatted DMCA Legal Notice Ready for Email</span>
-                    </span>
-                    <button
-                      onClick={copyTemplateToClipboard}
-                      className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      {copiedTemplate ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedTemplate ? 'Copied to Clipboard!' : 'Copy Notice Text'}</span>
-                    </button>
-                  </div>
-
-                  <pre className="p-3.5 rounded-xl bg-black/60 border border-zinc-800 text-[11px] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto custom-scrollbar">
-                    {generatedTemplate}
-                  </pre>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* TAB 2: General & Technical Support Form */}
-          {selectedDeskTab === 'general' && (
-            <form onSubmit={handleGeneralSubmit} className="space-y-4" data-tv-zone="contact-general-form">
-              <div className="p-4 rounded-2xl bg-purple-950/40 border border-purple-800/40 space-y-1">
-                <h4 className="text-xs font-bold text-purple-300">Technical &amp; Playback Support</h4>
-                <p className="text-xs text-zinc-300">
-                  Having trouble with 4K stream loading, auto-fullscreen, Watch Party rooms, or server selection? Submit your details or email <strong className="font-mono text-purple-300">{primarySupportEmail}</strong>.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">Your Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={senderName}
-                    onChange={(e) => setSenderName(e.target.value)}
-                    placeholder="e.g. Alex"
-                    className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-purple-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">Your Email Address</label>
-                  <input
-                    type="email"
-                    required
-                    value={senderEmail}
-                    onChange={(e) => setSenderEmail(e.target.value)}
-                    placeholder="e.g. alex@example.com"
-                    className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-purple-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">Category</label>
+                <label className="block space-y-1 text-xs">
+                  <span className="text-slate-400">Category</span>
                   <select
-                    value={generalCategory}
-                    onChange={(e) => setGeneralCategory(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-purple-500"
+                    value={reqCategory}
+                    onChange={(e) => setReqCategory(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-white"
                   >
-                    <option value="playback">Playback &amp; Buffering Issues</option>
-                    <option value="server">Stream Server Switching / Vidspark</option>
-                    <option value="fullscreen">Auto-Fullscreen &amp; Controls</option>
-                    <option value="party">Watch Party Synchronization</option>
-                    <option value="account">Account &amp; Watchlist Recovery</option>
-                    <option value="other">Other Inquiry</option>
+                    {categories.map((c) => (
+                      <option key={c.slug} value={c.slug}>{c.name}</option>
+                    ))}
                   </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-zinc-300 mb-1">Subject</label>
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="text-slate-400">Subject</span>
                   <input
                     type="text"
                     required
-                    value={generalSubject}
-                    onChange={(e) => setGeneralSubject(e.target.value)}
-                    placeholder="e.g. VidCore player buffer stutters on Chrome"
-                    className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-purple-500"
+                    minLength={3}
+                    value={reqSubject}
+                    onChange={(e) => setReqSubject(e.target.value)}
+                    placeholder="Brief summary of the issue"
+                    className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-white"
                   />
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="text-slate-400">Relevant Page or Title (optional)</span>
+                  <input
+                    type="text"
+                    value={reqContentRef}
+                    onChange={(e) => setReqContentRef(e.target.value)}
+                    placeholder="e.g. Watch Party room code, movie title, or URL"
+                    className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-white"
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="text-slate-400">Description</span>
+                  <textarea
+                    rows={5}
+                    required
+                    minLength={10}
+                    value={reqMessage}
+                    onChange={(e) => setReqMessage(e.target.value)}
+                    placeholder="Describe what happened and any steps to reproduce..."
+                    className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-white"
+                  />
+                </label>
+
+                <div className="space-y-2">
+                  <input ref={fileRef} type="file" multiple className="hidden" onChange={handlePickFiles} />
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg border border-white/[0.08] text-xs text-slate-300 hover:text-white cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Paperclip className="w-3.5 h-3.5" /> Attach Screenshots or Logs (max 5, 10MB each)
+                  </button>
+                  {reqAttachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {reqAttachments.map((att, idx) => (
+                        <span key={idx} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/[0.06] text-[11px] text-slate-300">
+                          {att.filename}
+                          <button type="button" onClick={() => setReqAttachments((p) => p.filter((_, i) => i !== idx))} className="text-slate-500 hover:text-white cursor-pointer">
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-zinc-300 mb-1">Message Body</label>
-                <textarea
-                  rows={4}
-                  required
-                  value={generalMessage}
-                  onChange={(e) => setGeneralMessage(e.target.value)}
-                  placeholder="Describe what you are experiencing, including title name or season/episode if relevant..."
-                  className="w-full p-4 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:outline-none focus:border-purple-500 font-sans"
-                />
-              </div>
-
-              <div className="flex items-center justify-between pt-2">
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-6 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shadow-lg shadow-purple-950/50 transition-all cursor-pointer flex items-center gap-2"
+                  disabled={submitting}
+                  className="px-5 py-2.5 rounded-lg bg-white text-slate-950 text-xs font-semibold hover:bg-slate-200 cursor-pointer disabled:opacity-50 flex items-center gap-2"
                 >
-                  <Send className="w-4 h-4" />
-                  <span>{isSubmitting ? 'Logging Ticket...' : 'Submit to Support Desk'}</span>
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{submitting ? 'Submitting...' : 'Submit Support Request'}</span>
                 </button>
+              </form>
+            )}
+          </section>
+        )}
 
-                <a
-                  href={`mailto:${primarySupportEmail}?subject=${encodeURIComponent(
-                    generalSubject || 'ULTRA+ Support Request'
-                  )}`}
-                  className="text-xs text-zinc-400 hover:text-purple-300 flex items-center gap-1 font-mono"
+        {/* TAB 3: MY SUPPORT REQUESTS & GUEST TOKEN LOOKUP */}
+        {tab === 'requests' && (
+          <section className="space-y-6">
+            {activeDetail ? (
+              <div className="p-6 rounded-xl border border-white/[0.08] bg-[#0F131A] space-y-5">
+                <button
+                  type="button"
+                  onClick={() => setActiveDetail(null)}
+                  className="text-xs text-slate-400 hover:text-white flex items-center gap-1.5 cursor-pointer"
                 >
-                  <span>Or email support directly</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            </form>
-          )}
+                  <ArrowLeft className="w-3.5 h-3.5" /> Back to requests
+                </button>
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/[0.06] pb-4">
+                  <div>
+                    <p className="text-xs font-mono text-slate-400">{activeDetail.ticket.ticketNumber}</p>
+                    <h2 className="text-lg font-semibold text-white">{activeDetail.ticket.subject}</h2>
+                  </div>
+                  <span className="text-xs font-medium text-slate-200">{statusLabel(activeDetail.ticket.status)}</span>
+                </div>
 
-          {/* TAB 3: All Desks Directory */}
-          {selectedDeskTab === 'directory' && (
-            <div className="space-y-4">
-              <div className="space-y-1">
-                <h4 className="text-sm font-bold text-white">Official Desks &amp; Response SLAs</h4>
-                <p className="text-xs text-zinc-400">
-                  Comprehensive directory of official communication channels for ULTRA+.
+                <div className="space-y-3">
+                  {activeDetail.messages.map((m) => (
+                    <div key={m.id} className="p-3.5 rounded-lg border border-white/[0.06] bg-[#090C12] text-xs space-y-1.5">
+                      <div className="flex justify-between text-[11px] text-slate-400">
+                        <span className="font-medium text-white">{m.senderName}</span>
+                        <span className="font-mono">{formatDateTime(m.createdAt)}</span>
+                      </div>
+                      <p className="text-slate-200 whitespace-pre-wrap">{m.bodyText}</p>
+                    </div>
+                  ))}
+                  {activeDetail.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {activeDetail.attachments.map((att) => (
+                        <a
+                          key={att.id}
+                          href={att.signedUrl || '#'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/[0.08] text-xs text-slate-300 hover:text-white"
+                        >
+                          <Paperclip className="w-3 h-3" /> {att.originalFilename} ({formatBytes(att.sizeBytes)})
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <form onSubmit={handleReplyActive} className="space-y-2 pt-3 border-t border-white/[0.06]">
+                  <textarea
+                    rows={3}
+                    value={replyBody}
+                    onChange={(e) => setReplyBody(e.target.value)}
+                    placeholder="Write a follow-up reply..."
+                    className="w-full p-3 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {['resolved', 'closed'].includes(activeDetail.ticket.status) && user && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await supportApi.reopenMyTicket(activeDetail.ticket.id);
+                          setActiveDetail(await supportApi.getMyTicketDetail(activeDetail.ticket.id));
+                          showToast('Ticket reopened.', 'info');
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-white/10 text-xs text-slate-300 cursor-pointer"
+                      >
+                        Reopen Ticket
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={replying || !replyBody.trim()}
+                      className="ml-auto px-4 py-2 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-40"
+                    >
+                      {replying ? 'Sending...' : 'Send Reply'}
+                    </button>
+                  </div>
+                </form>
+
+                {['resolved', 'closed'].includes(activeDetail.ticket.status) && !activeDetail.ticket.csatScore && (
+                  <div className="p-4 rounded-lg border border-white/[0.08] bg-[#090C12] space-y-2.5">
+                    <p className="text-xs font-medium text-white">Rate your support experience</p>
+                    <div className="flex items-center gap-1">
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setCsatScore(n)}
+                          className={`p-1.5 cursor-pointer ${n <= csatScore ? 'text-amber-400' : 'text-slate-600'}`}
+                          aria-label={`Rate ${n} out of 5`}
+                        >
+                          <Star className="w-4 h-4 fill-current" />
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={csatComment}
+                      onChange={(e) => setCsatComment(e.target.value)}
+                      placeholder="Optional comment..."
+                      className="w-full px-3 py-1.5 rounded-lg bg-[#0F131A] border border-white/[0.08] text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSubmitCsat}
+                      className="px-3.5 py-1.5 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer"
+                    >
+                      Submit Rating
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                {user ? (
+                  <div className="rounded-xl border border-white/[0.08] bg-[#0F131A] divide-y divide-white/[0.05]">
+                    {myLoading ? (
+                      <p className="p-6 text-xs text-slate-500 text-center">Loading your requests...</p>
+                    ) : myTickets.length === 0 ? (
+                      <p className="p-8 text-xs text-slate-500 text-center">You have not submitted any support requests yet.</p>
+                    ) : (
+                      myTickets.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={async () => setActiveDetail(await supportApi.getMyTicketDetail(t.id))}
+                          className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-mono text-slate-500">{t.ticketNumber}</p>
+                            <p className="text-sm font-medium text-white truncate">{t.subject}</p>
+                          </div>
+                          <span className="text-xs text-slate-400 shrink-0">{statusLabel(t.status)}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <form onSubmit={handleGuestLookup} className="p-6 rounded-xl border border-white/[0.08] bg-[#0F131A] space-y-3 max-w-lg">
+                    <h2 className="text-sm font-semibold text-white">Guest Ticket Lookup</h2>
+                    <p className="text-xs text-slate-400">
+                      Sign in to view all your requests, or enter your ticket reference and private access token provided on submission.
+                    </p>
+                    <input
+                      type="text"
+                      required
+                      value={guestTicketNumber}
+                      onChange={(e) => setGuestTicketNumber(e.target.value)}
+                      placeholder="ULTRA-2026-000001"
+                      className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white font-mono"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={guestToken}
+                      onChange={(e) => setGuestToken(e.target.value)}
+                      placeholder="Private access token"
+                      className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white font-mono"
+                    />
+                    <button type="submit" className="px-4 py-2 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer">
+                      Open Ticket
+                    </button>
+                  </form>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {/* TAB 4: COPYRIGHT & DMCA (PRESERVED) */}
+        {tab === 'dmca' && (
+          <section className="max-w-2xl space-y-5">
+            <form onSubmit={handleSubmitDmca} className="p-6 rounded-xl border border-white/[0.08] bg-[#0F131A] space-y-4">
+              <div>
+                <h2 className="text-base font-semibold text-white">Copyright & DMCA Takedown Notice</h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Formal notices are routed directly to <span className="font-mono text-slate-200">{SUPPORT_INBOX_EMAIL}</span> with urgent priority.
                 </p>
               </div>
-
-              <div className="rounded-2xl border border-zinc-800 overflow-hidden divide-y divide-zinc-800 text-xs" data-tv-zone="contact-directory">
-                
-                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950/60">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-white">Copyright &amp; DMCA Legal Desk</span>
-                      <span className="px-2 py-0.5 rounded bg-red-950 text-red-300 border border-red-800 text-[10px] font-bold">
-                        Top Urgency
-                      </span>
-                    </div>
-                    <p className="text-zinc-400 text-[11px]">
-                      DMCA takedowns, trademark infringement, licensing verification.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-[11px] text-zinc-400">SLA: &lt; 2-24 Hours</span>
-                    <a
-                      href={`mailto:${copyrightDeskEmail}?subject=DMCA%20Takedown%20Notice`}
-                      className="px-3 py-1 rounded-lg bg-red-600/20 hover:bg-red-600 text-red-300 hover:text-white font-mono font-bold transition-all"
-                    >
-                      {copyrightDeskEmail}
-                    </a>
-                  </div>
-                </div>
-
-                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950/40">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-white">General &amp; Technical Support</span>
-                      <span className="px-2 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-800 text-[10px] font-bold">
-                        Active 24/7
-                      </span>
-                    </div>
-                    <p className="text-zinc-400 text-[11px]">
-                      Playback errors, buffering, auto-fullscreen, Watch Party synchronization.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-[11px] text-zinc-400">SLA: &lt; 4 Hours</span>
-                    <a
-                      href={`mailto:${primarySupportEmail}?subject=Technical%20Support`}
-                      className="px-3 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white font-mono font-bold transition-all"
-                    >
-                      {primarySupportEmail}
-                    </a>
-                  </div>
-                </div>
-
-                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950/60">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-white">Account Security &amp; Privacy</span>
-                      <span className="px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-800 text-[10px] font-bold">
-                        High
-                      </span>
-                    </div>
-                    <p className="text-zinc-400 text-[11px]">
-                      Security disclosures, account recovery, GDPR/CCPA data rights.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-[11px] text-zinc-400">SLA: &lt; 12 Hours</span>
-                    <a
-                      href={`mailto:${LEGAL_CONFIG_DEFAULTS.contacts.securityEmail || primarySupportEmail}?subject=Security%20Inquiry`}
-                      className="px-3 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white font-mono font-bold transition-all"
-                    >
-                      {LEGAL_CONFIG_DEFAULTS.contacts.securityEmail || primarySupportEmail}
-                    </a>
-                  </div>
-                </div>
-
-                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950/40">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-white">Non-Commercial &amp; Voluntary Support</span>
-                      <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-[10px] font-bold">
-                        Free Platform
-                      </span>
-                    </div>
-                    <p className="text-zinc-400 text-[11px]">
-                      Optional Patreon community support inquiries &amp; TMDB non-commercial compliance questions (no paid subscriptions or gated tiers).
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-[11px] text-zinc-400">SLA: &lt; 24 Hours</span>
-                    <a
-                      href={`mailto:${primarySupportEmail}?subject=Voluntary%20Support%20or%20Legal%20Inquiry`}
-                      className="px-3 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white font-mono font-bold transition-all"
-                    >
-                      {primarySupportEmail}
-                    </a>
-                  </div>
-                </div>
-
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <input required value={dmcaOwner} onChange={(e) => setDmcaOwner(e.target.value)} placeholder="Rightsholder / Representative Name" className="px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-white" />
+                <input required type="email" value={dmcaEmail} onChange={(e) => setDmcaEmail(e.target.value)} placeholder="Contact Email" className="px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-white" />
               </div>
-            </div>
-          )}
+              <input value={dmcaOrg} onChange={(e) => setDmcaOrg(e.target.value)} placeholder="Organization / Studio (optional)" className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white" />
+              <input required value={dmcaWork} onChange={(e) => setDmcaWork(e.target.value)} placeholder="Title or description of copyrighted work" className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white" />
+              <input required value={dmcaUrl} onChange={(e) => setDmcaUrl(e.target.value)} placeholder="Specific infringing URL or content reference" className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white" />
+              <textarea required rows={3} value={dmcaExplanation} onChange={(e) => setDmcaExplanation(e.target.value)} placeholder="Explanation of infringement..." className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white" />
+              <input required value={dmcaSignature} onChange={(e) => setDmcaSignature(e.target.value)} placeholder="Electronic Signature (Full Legal Name)" className="w-full px-3 py-2 rounded-lg bg-[#090C12] border border-white/[0.08] text-xs text-white" />
 
-        </div>
+              <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+                <input type="checkbox" checked={dmcaGoodFaith} onChange={(e) => setDmcaGoodFaith(e.target.checked)} className="mt-0.5" />
+                <span>I have a good faith belief that use of the material is not authorized by the copyright owner, its agent, or the law.</span>
+              </label>
+              <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+                <input type="checkbox" checked={dmcaAccuracy} onChange={(e) => setDmcaAccuracy(e.target.checked)} className="mt-0.5" />
+                <span>Under penalty of perjury, the information provided is accurate and I am authorized to act on behalf of the copyright owner.</span>
+              </label>
 
-        {/* FAQs for Copyright & Support */}
-        <div className="space-y-4 pt-4">
-          <div className="text-center space-y-1">
-            <h3 className="text-xl font-bold text-white">Frequently Asked Questions</h3>
-            <p className="text-xs text-zinc-400">Everything you need to know about our response times and support policies.</p>
-          </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="submit" disabled={submitting} className="px-4 py-2 rounded-lg bg-white text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50">
+                  {submitting ? 'Submitting...' : 'Submit Takedown Notice'}
+                </button>
+                <button type="button" onClick={handleGenerateDmcaTemplate} className="px-4 py-2 rounded-lg border border-white/[0.1] text-xs text-slate-200 cursor-pointer">
+                  Generate Email Template
+                </button>
+              </div>
+            </form>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-5 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-2">
-              <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-red-400" />
-                <span>How fast are copyright takedown notices processed?</span>
-              </h4>
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                Takedown requests received via our online form or directly at <strong className="font-mono text-red-300">{copyrightDeskEmail}</strong> are flagged with urgent priority. Intake acknowledgment is issued within 2 hours, and full resolution typically occurs within 24 hours.
-              </p>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-2">
-              <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                <HelpCircle className="w-4 h-4 text-purple-400" />
-                <span>What should I do if a stream provider gives an error?</span>
-              </h4>
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                If a provider like Cinezo or CineSRC encounters connection latency or a localized outage, use the server selector bar on the watch page or inside the player HUD to instantly switch to another operational mirror (e.g. CineSRC, VidZen, APIPlayer, NXSHA, VidCore).
-              </p>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-2">
-              <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                <FileText className="w-4 h-4 text-indigo-400" />
-                <span>Can I email support directly without filling out a form?</span>
-              </h4>
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                Yes! You can always send an email directly to <strong className="font-mono text-purple-300">{primarySupportEmail}</strong> from any email client (Gmail, Outlook, Apple Mail). Our AI triage and human operations monitor this inbox continuously.
-              </p>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-2">
-              <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                <Lock className="w-4 h-4 text-emerald-400" />
-                <span>How can I delete my data or account?</span>
-              </h4>
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                You can clear your local viewing history and watchlist directly in the Settings page under Privacy, or email our Security desk at <strong className="font-mono text-indigo-300">{primarySupportEmail}</strong> for a complete account purge.
-              </p>
-            </div>
-
-            <div className="md:col-span-2 p-5 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-2.5">
-              <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                <Shield className="w-4 h-4 text-white" />
-                <span>Protect Your Playback Experience</span>
-              </h4>
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                External secondary players that run without an iframe sandbox (VidFast, ULTRAPLAYER / VidCore, VidRock, CinemaOS, and Vidy) may display ads, pop-ups, or unwanted redirects. ULTRA+ shows a pre-playback protection screen before loading them. Recommended options by browser: Chrome and Edge —{' '}
-                <a
-                  href="https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-white underline hover:text-zinc-200"
-                >
-                  uBlock Origin Lite (Chrome)
-                </a>{' '}
-                /{' '}
-                <a
-                  href="https://microsoftedge.microsoft.com/addons/detail/ublock-origin-lite/cimighlppcgcoapaliogpjjdehbnofhn"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-white underline hover:text-zinc-200"
-                >
-                  uBlock Origin Lite (Edge)
-                </a>
-                ; Firefox —{' '}
-                <a
-                  href="https://addons.mozilla.org/en-US/firefox/addon/ublock-origin/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-white underline hover:text-zinc-200"
-                >
-                  uBlock Origin
-                </a>
-                ; Brave — review built-in Brave Shields; Opera — check Opera&apos;s built-in ad blocker in Privacy protection settings. You can restore the pre-playback protection screen anytime in Settings → Playback, or switch to a sandboxed provider (such as Cinezo, Cinesrc, VidZen, or NXSHA) if interrupted.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Operational Footer Disclaimer */}
-        <div className="p-5 rounded-2xl bg-zinc-900/50 border border-zinc-800 text-center space-y-1.5">
-          <p className="text-xs font-semibold text-zinc-300">
-            ULTRA+ is developed and operated by <span className="font-ultraglitch font-bold text-white tracking-wider">ULTRAGLITCH</span>
-          </p>
-          <p className="text-[11px] text-zinc-400 max-w-xl mx-auto leading-relaxed">
-            All tickets and copyright communications dispatched to <strong className="text-purple-300 font-mono">{primarySupportEmail}</strong> are archived in accordance with international intellectual property and data protection regulations.
-          </p>
-        </div>
-
+            {dmcaTemplate && (
+              <div className="p-4 rounded-xl border border-white/[0.08] bg-[#0F131A] space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-white">Generated DMCA Notice Template</span>
+                  <button type="button" onClick={() => copyText(dmcaTemplate, 'dmca')} className="text-slate-300 hover:text-white cursor-pointer">Copy</button>
+                </div>
+                <pre className="text-[11px] font-mono text-slate-300 whitespace-pre-wrap">{dmcaTemplate}</pre>
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

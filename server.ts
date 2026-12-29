@@ -10,6 +10,7 @@ import { labApiRouter } from './server/routes/labApi';
 import { community4kApiRouter } from './server/routes/community4kApi';
 import { afkApiRouter } from './server/routes/afkApi';
 import { socialApiRouter } from './server/routes/socialApi';
+import { supportApiRouter } from './server/routes/supportApi';
 import { getPublicSupabaseClientConfig } from './server/middleware/authTokenVerifier';
 import { generateSitemapXml, generateSitemapTxt, generateRobotsTxt } from './server/services/sitemapService';
 
@@ -18,6 +19,9 @@ dotenv.config();
 async function startServer() {
   const app = express();
   const PORT = 3000;
+
+  // Trust reverse proxy headers so Secure SameSite=None OAuth cookies work behind Cloud Run
+  app.set('trust proxy', 1);
 
   // Body parsers
   app.use(express.json({ limit: '36mb' }));
@@ -43,6 +47,9 @@ async function startServer() {
 
   // Mount ULTRA+ Social Platform API
   app.use('/api/social', socialApiRouter);
+
+  // Mount ULTRA+ Support Desk Secured API (replaces legacy unauthenticated /api/support/* routes)
+  app.use('/api/support', supportApiRouter);
 
   // Mount ULTRA+ API Routes
   app.use('/api', apiRouter);

@@ -1,58 +1,73 @@
-// Client-side Knowledge Base Service for Support Procedure Articles
+// Client-side Knowledge Base Service — attaches real verified Bearer JWT for admin mutations.
+
+import { supportApi } from './supportService';
+import type { SupportKbArticle } from '../types/support';
 
 export interface KbArticleItem {
   id: string;
   title: string;
-  category: 'PLAYBACK' | 'LEGAL' | 'ACCOUNTS' | 'BILLING' | 'TAKEDOWNS' | 'SECURITY' | 'GENERAL';
+  category: string;
   content: string;
   summary: string;
   tags: string[];
-  isAiEnabled: boolean;
+  isPublished?: boolean;
+  isAiEnabled?: boolean;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
 }
 
+function mapToLegacyItem(a: SupportKbArticle): KbArticleItem {
+  return {
+    id: a.id,
+    title: a.title,
+    category: a.category.toUpperCase(),
+    content: a.content,
+    summary: a.summary,
+    tags: a.tags,
+    isPublished: a.isPublished,
+    isAiEnabled: a.isPublished,
+    createdBy: a.createdByEmail,
+    createdAt: a.createdAt,
+    updatedAt: a.updatedAt
+  };
+}
+
 export const knowledgeBaseService = {
   async fetchArticles(category?: string, search?: string): Promise<KbArticleItem[]> {
-    const params = new URLSearchParams();
-    if (category) params.append('category', category);
-    if (search) params.append('search', search);
-
-    const res = await fetch(`/api/support/kb?${params.toString()}`);
-    const json = await res.json();
-    if (!json.success) throw new Error(json.error?.message || 'Failed to fetch knowledge base articles');
-    return json.data as KbArticleItem[];
+    const list = await supportApi.listKbArticles({
+      category: category && category !== 'ALL' ? category.toLowerCase() : undefined,
+      search
+    });
+    return list.map(mapToLegacyItem);
   },
 
   async createArticle(article: Omit<KbArticleItem, 'id' | 'createdAt' | 'updatedAt'>): Promise<KbArticleItem> {
-    const res = await fetch('/api/support/kb', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(article)
+    const created = await supportApi.createKbArticle({
+      title: article.title,
+      category: article.category.toLowerCase(),
+      content: article.content,
+      summary: article.summary,
+      tags: article.tags,
+      isPublished: article.isPublished !== false
     });
-    const json = await res.json();
-    if (!json.success) throw new Error(json.error?.message || 'Failed to create article');
-    return json.data as KbArticleItem;
+    return mapToLegacyItem(created);
   },
 
   async updateArticle(id: string, updates: Partial<KbArticleItem>): Promise<KbArticleItem> {
-    const res = await fetch(`/api/support/kb/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(updates)
+    const updated = await supportApi.updateKbArticle(id, {
+      ...(updates.title !== undefined && { title: updates.title }),
+      ...(updates.category !== undefined && { category: updates.category.toLowerCase() }),
+      ...(updates.content !== undefined && { content: updates.content }),
+      ...(updates.summary !== undefined && { summary: updates.summary }),
+      ...(updates.tags !== undefined && { tags: updates.tags }),
+      ...(updates.isPublished !== undefined && { isPublished: updates.isPublished })
     });
-    const json = await res.json();
-    if (!json.success) throw new Error(json.error?.message || 'Failed to update article');
-    return json.data as KbArticleItem;
+    return mapToLegacyItem(updated);
   },
 
   async deleteArticle(id: string): Promise<boolean> {
-    const res = await fetch(`/api/support/kb/${id}`, {
-      method: 'DELETE'
-    });
-    const json = await res.json();
-    if (!json.success) throw new Error(json.error?.message || 'Failed to delete article');
+    await supportApi.deleteKbArticle(id);
     return true;
   }
 };
