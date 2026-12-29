@@ -1,0 +1,747 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-nebula: 'Orbitron', 'Michroma', 'Syncopate', sans-serif;
+    --font-heading: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-body: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
+
+    /* Safe Area Inset Variables for Mobile & Tablet */
+    --sat: env(safe-area-inset-top, 0px);
+    --sab: env(safe-area-inset-bottom, 0px);
+    --sal: env(safe-area-inset-left, 0px);
+    --sar: env(safe-area-inset-right, 0px);
+    --ultra-zoom: 1;
+    --ultra-header-offset: 5.25rem;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+    /* Responsive desktop simulation zoom (tablets and desktops only; phones remain 100% scale) */
+    scrollbar-width: none; /* Hide scrollbar for Firefox */
+  }
+
+  @media (min-width: 768px) {
+    :root {
+      --ultra-zoom: 0.70;
+    }
+
+    html {
+      zoom: var(--ultra-zoom); /* Simulates a crisp 70% browser zoom level on desktop */
+    }
+  }
+
+  /* Support crisp 70% layout scaling fallback for Firefox on desktop */
+  @supports not (zoom: 0.70) {
+    @media (min-width: 768px) {
+      html {
+        transform: scale(0.70);
+        transform-origin: 0 0;
+        width: 142.86%; /* 1 / 0.70 to compensate width */
+        height: 142.86%; /* 1 / 0.70 to compensate height */
+      }
+    }
+  }
+
+  /* Strict natural 100% viewport and touch ergonomics on mobile phones */
+  @media (max-width: 767px) {
+    :root {
+      --ultra-zoom: 1;
+    }
+
+    html {
+      zoom: 1 !important;
+      transform: none !important;
+      width: 100% !important;
+      height: 100% !important;
+    }
+  }
+
+  /* Force true 1:1 full-viewport scale when Auto-FS or immersive fullscreen is active */
+  html.ultra-auto-fs-active {
+    --ultra-zoom: 1;
+    zoom: 1 !important;
+    transform: none !important;
+    width: 100% !important;
+    height: 100% !important;
+    overflow: hidden !important;
+  }
+
+  html::-webkit-scrollbar {
+    display: none; /* Hide scrollbar for Chrome, Safari, and Opera */
+  }
+
+  body {
+    font-family: var(--font-body);
+    background-color: var(--ultra-bg-primary, #060709);
+    color: var(--ultra-text-primary, #FFFFFF);
+    overflow-x: hidden;
+    min-height: 100vh;
+    min-height: calc(100dvh / var(--ultra-zoom, 1));
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-heading);
+    letter-spacing: -0.02em;
+  }
+}
+
+/* Safe Area Inset Utility Classes */
+.pt-safe {
+  padding-top: max(1rem, env(safe-area-inset-top, 0px));
+}
+
+.pb-safe {
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
+}
+
+.pl-safe {
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+}
+
+.pr-safe {
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+
+/* Watch Party viewport sizing compensated for ULTRA+ desktop 0.70 zoom */
+.wp-full-min-h {
+  min-height: calc(100dvh / var(--ultra-zoom, 1));
+}
+
+.wp-desktop-screen-lock {
+  height: calc(100dvh / var(--ultra-zoom, 1));
+  max-height: calc(100dvh / var(--ultra-zoom, 1));
+  overflow: hidden;
+}
+
+/* Touch-friendly target sizing */
+.touch-target {
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Mobile & Tablet Smooth Momentum Scrolling */
+.touch-scroll {
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+}
+
+/* Custom ULTRA+ Nebula Brand Wordmark */
+.font-nebula {
+  font-family: var(--font-nebula);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-weight: 800;
+}
+
+/* ULTRAGLITCH Company Wordmark (Futura Display) */
+@font-face {
+  font-family: 'Futura Display';
+  src: local('Futura Display'), local('Futura-Display'), local('Futura Bold'), local('Futura');
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+.font-ultraglitch {
+  font-family: 'Futura Display', 'Futura', 'Century Gothic', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  font-weight: 800;
+  font-feature-settings: "kern" 1, "liga" 1;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Efficient compositing utilities — avoid permanent will-change VRAM bloat on resting nodes */
+.gpu-render,
+.gpu-layer {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.gpu-transform {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.gpu-hover-lift {
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s ease-out;
+}
+
+.gpu-hover-lift:hover {
+  transform: translate3d(0, -4px, 0) scale(1.015);
+  will-change: transform;
+}
+
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 340px;
+}
+
+.ultra-plus-glow {
+  text-shadow: none;
+}
+
+.ultra-plus-badge {
+  background: linear-gradient(135deg, #27272A 0%, #111113 100%);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Custom Scrollbar for Content Rows & Modals */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: #08090C;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #1E2430;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: var(--ultra-accent);
+}
+
+/* Cinematic Contrast Vignette & Gradients */
+.hero-gradient-bottom {
+  background: linear-gradient(180deg, rgba(6,7,9,0) 0%, rgba(6,7,9,0.35) 35%, rgba(6,7,9,0.88) 75%, #060709 100%);
+}
+
+.hero-gradient-left {
+  background: linear-gradient(90deg, #060709 0%, rgba(6,7,9,0.94) 28%, rgba(6,7,9,0.68) 62%, rgba(6,7,9,0) 100%);
+}
+
+.card-gradient-overlay {
+  background: linear-gradient(0deg, rgba(6,7,9,0.96) 0%, rgba(6,7,9,0.65) 45%, rgba(6,7,9,0) 100%);
+}
+
+/* RESTRAINED CINEMATIC SURFACE UTILITIES */
+.glossy-panel {
+  background: rgba(14, 17, 23, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.65);
+}
+
+.glossy-card {
+  position: relative;
+  background: #0D1017;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.55);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.glossy-card:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.72);
+}
+
+.glossy-button-primary {
+  background: #FFFFFF;
+  color: #09090B;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: background-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.glossy-button-primary:hover {
+  background: #E4E4E7;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transform: translateY(-1px);
+}
+
+.glossy-button-secondary {
+  background: rgba(17, 20, 27, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.glossy-button-secondary:hover {
+  background: rgba(28, 33, 44, 0.95);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transform: translateY(-1px);
+}
+
+.cinema-ambient-glow {
+  position: absolute;
+  filter: blur(80px);
+  opacity: 0.14;
+  pointer-events: none;
+  border-radius: 9999px;
+}
+
+.glow-pill {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+/* Google Website Translator Integration & Dark Mode Reset */
+.goog-te-banner-frame.skiptranslate,
+.goog-te-banner-frame {
+  display: none !important;
+  visibility: hidden !important;
+}
+
+body {
+  top: 0px !important;
+  position: static !important;
+}
+
+#google_translate_element {
+  position: absolute;
+  top: -9999px;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.goog-tooltip,
+.goog-tooltip:hover {
+  display: none !important;
+}
+
+.goog-text-highlight {
+  background-color: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+/* =========================================================================
+   ULTRA+ MINIMAL NEBULA WORDMARK LOADER KEYFRAMES
+   ========================================================================= */
+
+@keyframes ultra-wordmark-fade {
+  0% {
+    opacity: 0;
+    transform: scale(0.965);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ultra-wordmark-pulse {
+  0%, 100% {
+    opacity: 0.78;
+    transform: scale(0.992);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ultra-wordmark-sweep {
+  0% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -80% 0;
+  }
+}
+
+@keyframes ultra-wordmark-reduced {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.ultra-wordmark-loader {
+  animation:
+    ultra-wordmark-fade 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards,
+    ultra-wordmark-pulse 2.6s ease-in-out 0.42s infinite;
+  will-change: transform, opacity;
+}
+
+.ultra-wordmark-sheen {
+  background-image: linear-gradient(
+    110deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.76) 38%,
+    rgba(255, 255, 255, 1) 50%,
+    rgba(255, 255, 255, 0.76) 62%,
+    rgba(255, 255, 255, 0.72) 100%
+  );
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: ultra-wordmark-sweep 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .ultra-wordmark-loader {
+    animation: ultra-wordmark-reduced 2s ease-in-out infinite !important;
+    animation-duration: 2s !important;
+    animation-iteration-count: infinite !important;
+    transform: none !important;
+  }
+
+  .ultra-wordmark-sheen {
+    animation: none !important;
+    background-image: none;
+    color: #ffffff;
+    -webkit-text-fill-color: #ffffff;
+  }
+}
+
+/* Pause CSS animations cleanly while browser tab is hidden to save CPU/GPU */
+html.ultra-tab-hidden *,
+html.ultra-tab-hidden *::before,
+html.ultra-tab-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+/* Pause background CSS animations while Lightweight AFK Mode is active */
+html.ultra-afk-lightweight body *:not([data-afk-overlay="true"]):not([data-afk-overlay="true"] *),
+html.ultra-afk-lightweight body *:not([data-afk-overlay="true"]):not([data-afk-overlay="true"] *)::before,
+html.ultra-afk-lightweight body *:not([data-afk-overlay="true"]):not([data-afk-overlay="true"] *)::after {
+  animation-play-state: paused !important;
+}
+
+/* Responsive performance profile scaling */
+html.ultra-perf-efficiency .cinema-ambient-glow {
+  filter: blur(40px);
+  opacity: 0.16;
+}
+
+html.ultra-perf-low .cinema-ambient-glow {
+  display: none !important;
+}
+
+html.ultra-perf-low .glossy-panel,
+html.ultra-perf-low .glossy-button-secondary {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* =========================================================================
+   ULTRA+ SMART TV MODE ADAPTATIONS (.tv-mode-active)
+   ========================================================================= */
+html.tv-mode-active body {
+  font-size: 108%; /* Enhanced typography for 10-foot viewing distance */
+}
+
+/* Give horizontal rails generous vertical & horizontal headroom so focused card outlines never clip */
+html.tv-mode-active [data-tv-group="rail"] [role="region"] {
+  padding-top: 18px !important;
+  padding-bottom: 24px !important;
+  margin-top: -10px !important;
+  margin-bottom: -14px !important;
+  scroll-padding-inline: 56px;
+}
+
+/* Base focus ring for interactive controls in TV Mode */
+html.tv-mode-active button:focus,
+html.tv-mode-active button:focus-visible,
+html.tv-mode-active a:focus,
+html.tv-mode-active a:focus-visible,
+html.tv-mode-active input:focus,
+html.tv-mode-active input:focus-visible,
+html.tv-mode-active select:focus,
+html.tv-mode-active select:focus-visible,
+html.tv-mode-active textarea:focus,
+html.tv-mode-active textarea:focus-visible,
+html.tv-mode-active [role="button"]:focus,
+html.tv-mode-active [role="button"]:focus-visible,
+html.tv-mode-active [role="tab"]:focus,
+html.tv-mode-active [role="tab"]:focus-visible,
+html.tv-mode-active [data-tv-focusable="true"]:focus,
+html.tv-mode-active [data-tv-grid-item="true"]:focus,
+html.tv-mode-active [data-arrow-item="true"]:focus {
+  outline: 3.5px solid #FFFFFF !important;
+  outline-offset: 4px !important;
+  transform: scale(1.035);
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    outline-color 140ms ease-out;
+  z-index: 25;
+  position: relative;
+  box-shadow: 0 0 20px rgba(255, 255, 255, 0.35), 0 14px 34px rgba(0, 0, 0, 0.88) !important;
+}
+
+/* Netflix-style atomic card focus highlight (distinct from hover/selected/favorite/progress states) */
+html.tv-mode-active [data-tv-card="true"] {
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    outline-color 140ms ease-out;
+}
+
+html.tv-mode-active [data-tv-card="true"]:hover:not(:focus) {
+  transform: none;
+}
+
+html.tv-mode-active [data-tv-card="true"]:focus,
+html.tv-mode-active [data-tv-card="true"]:focus-visible {
+  outline: 4px solid #FFFFFF !important;
+  outline-offset: 5px !important;
+  transform: scale(1.055) !important;
+  z-index: 30 !important;
+  position: relative;
+  box-shadow:
+    0 0 0 2px rgba(6, 7, 9, 0.9),
+    0 0 24px rgba(255, 255, 255, 0.45),
+    0 18px 44px rgba(0, 0, 0, 0.94) !important;
+}
+
+/* Top-nav focus indicator clearly distinguishable from active route highlight */
+html.tv-mode-active [data-tv-group="top-nav"]:focus,
+html.tv-mode-active [data-tv-group="top-nav"]:focus-visible {
+  outline: 3px solid #FFFFFF !important;
+  outline-offset: 3px !important;
+  transform: scale(1.05);
+  z-index: 50;
+  box-shadow: 0 0 22px rgba(255, 255, 255, 0.65), 0 8px 24px rgba(0, 0, 0, 0.8) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.tv-mode-active button:focus,
+  html.tv-mode-active button:focus-visible,
+  html.tv-mode-active a:focus,
+  html.tv-mode-active a:focus-visible,
+  html.tv-mode-active input:focus,
+  html.tv-mode-active input:focus-visible,
+  html.tv-mode-active select:focus,
+  html.tv-mode-active select:focus-visible,
+  html.tv-mode-active textarea:focus,
+  html.tv-mode-active textarea:focus-visible,
+  html.tv-mode-active [role="button"]:focus,
+  html.tv-mode-active [role="button"]:focus-visible,
+  html.tv-mode-active [role="tab"]:focus,
+  html.tv-mode-active [role="tab"]:focus-visible,
+  html.tv-mode-active [data-tv-focusable="true"]:focus,
+  html.tv-mode-active [data-tv-grid-item="true"]:focus,
+  html.tv-mode-active [data-arrow-item="true"]:focus,
+  html.tv-mode-active [data-tv-card="true"]:focus,
+  html.tv-mode-active [data-tv-card="true"]:focus-visible,
+  html.tv-mode-active [data-tv-group="top-nav"]:focus,
+  html.tv-mode-active [data-tv-group="top-nav"]:focus-visible {
+    transform: none !important;
+    transition: none !important;
+  }
+}
+
+/* =========================================================================
+   SIGN-IN CINEMATIC CONTENT MARQUEE KEYFRAMES
+   ========================================================================= */
+@keyframes marqueeLeftInfinite {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes marqueeRightInfinite {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.signin-marquee-track-left,
+.signin-marquee-track-right {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+}
+
+.signin-marquee-track-left {
+  animation: marqueeLeftInfinite var(--marquee-duration, 80s) linear infinite;
+}
+
+.signin-marquee-track-right {
+  animation: marqueeRightInfinite var(--marquee-duration, 88s) linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .signin-marquee-track-left,
+  .signin-marquee-track-right {
+    animation: none !important;
+    transform: translate3d(0, 0, 0) !important;
+  }
+}
+
+/* =========================================================================
+   ULTRA+ WATCH PARTY 2.0 — GLOSSY GLASS DESIGN SYSTEM & ROOM THEMES
+   ========================================================================= */
+:root {
+  --wp-bg: #05070b;
+  --wp-bg-elevated: rgba(14, 18, 28, 0.78);
+  --wp-surface: rgba(16, 20, 30, 0.68);
+  --wp-surface-strong: rgba(18, 22, 34, 0.88);
+  --wp-surface-hover: rgba(255, 255, 255, 0.08);
+  --wp-border: rgba(255, 255, 255, 0.11);
+  --wp-border-strong: rgba(255, 255, 255, 0.2);
+  --wp-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --wp-accent: #f4f4f5;
+  --wp-accent-ink: #09090b;
+  --wp-glow: rgba(148, 163, 184, 0.12);
+  --wp-glow-secondary: rgba(99, 102, 241, 0.08);
+  --wp-radius-sm: 0.75rem;
+  --wp-radius-md: 1.05rem;
+  --wp-radius-lg: 1.45rem;
+  --wp-radius-xl: 1.85rem;
+  --wp-blur: 18px;
+}
+
+.wp-theme-midnight {
+  --wp-bg: #05070d;
+  --wp-glow: rgba(56, 189, 248, 0.11);
+  --wp-glow-secondary: rgba(99, 102, 241, 0.12);
+}
+
+.wp-theme-cinema {
+  --wp-bg: #050506;
+  --wp-glow: rgba(245, 158, 11, 0.08);
+  --wp-glow-secondary: rgba(244, 63, 94, 0.06);
+}
+
+.wp-theme-aurora {
+  --wp-bg: #04090c;
+  --wp-glow: rgba(45, 212, 191, 0.12);
+  --wp-glow-secondary: rgba(56, 189, 248, 0.11);
+}
+
+.wp-theme-minimal {
+  --wp-bg: #070708;
+  --wp-glow: rgba(255, 255, 255, 0.04);
+  --wp-glow-secondary: rgba(255, 255, 255, 0.02);
+}
+
+.wp-theme-cosmic {
+  --wp-bg: #070611;
+  --wp-glow: rgba(167, 139, 250, 0.13);
+  --wp-glow-secondary: rgba(59, 130, 246, 0.11);
+}
+
+.wp-theme-velvet {
+  --wp-bg: #0b060a;
+  --wp-glow: rgba(244, 114, 182, 0.11);
+  --wp-glow-secondary: rgba(251, 146, 60, 0.08);
+}
+
+.wp-room-backdrop {
+  background-color: var(--wp-bg);
+  background-image:
+    radial-gradient(ellipse 68% 48% at 18% 0%, var(--wp-glow) 0%, transparent 65%),
+    radial-gradient(ellipse 58% 42% at 88% 100%, var(--wp-glow-secondary) 0%, transparent 68%);
+}
+
+.wp-glass {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.065) 0%, rgba(16, 20, 30, 0.72) 55%, rgba(10, 13, 20, 0.82) 100%);
+  backdrop-filter: blur(var(--wp-blur)) saturate(1.25);
+  -webkit-backdrop-filter: blur(var(--wp-blur)) saturate(1.25);
+  border: 1px solid var(--wp-border);
+  box-shadow: var(--wp-highlight), 0 18px 44px -18px rgba(0, 0, 0, 0.72);
+}
+
+.wp-glass-elevated {
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.09) 0%, rgba(20, 24, 36, 0.88) 45%, rgba(11, 14, 22, 0.94) 100%);
+  backdrop-filter: blur(22px) saturate(1.3);
+  -webkit-backdrop-filter: blur(22px) saturate(1.3);
+  border: 1px solid var(--wp-border-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 24px 60px -18px rgba(0, 0, 0, 0.84);
+}
+
+.wp-glass-subtle {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.wp-player-shell {
+  border-radius: var(--wp-radius-xl);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 28px 64px -20px rgba(0, 0, 0, 0.9);
+}
+
+@supports not ((backdrop-filter: blur(4px)) or (-webkit-backdrop-filter: blur(4px))) {
+  .wp-glass,
+  .wp-glass-elevated {
+    background: rgba(13, 16, 24, 0.95);
+  }
+}
+
+html.ultra-perf-low .wp-glass,
+html.ultra-perf-low .wp-glass-elevated {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(13, 16, 24, 0.94) !important;
+}
+
+@keyframes wp-float-reaction {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.8);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(0, -18px, 0) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -180px, 0) scale(0.95);
+  }
+}
+
+.wp-reaction-float {
+  animation: wp-float-reaction 2.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wp-reaction-float {
+    animation: none !important;
+    opacity: 1;
+    transform: none !important;
+  }
+}
+
