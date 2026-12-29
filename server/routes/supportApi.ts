@@ -473,6 +473,25 @@ setTimeout(function(){ window.close(); }, ${ok ? 900 : 4000});
   router.get('/gmail/callback', handleGmailCallback);
   router.get('/gmail/callback/', handleGmailCallback);
 
+  // Public only in the sense that the popup carries no ULTRA+ bearer header.
+  // A short-lived HMAC-signed ticket, issued by the authenticated start endpoint,
+  // is mandatory; the endpoint sets the nonce cookie first-party before redirecting.
+  // The launch URL is opened as a top-level popup so the nonce cookie is first-party.
+  // The short-lived signed ticket is created only after admin authentication.
+  router.get('/gmail/connect/launch', (req: Request, res: Response) => {
+    try {
+      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+      const launch = consumeGmailOAuthLaunchTicket(ticket);
+      res.setHeader(
+        'Set-Cookie',
+        `${GMAIL_OAUTH_NONCE_COOKIE}=${encodeURIComponent(launch.nonce)}; Path=${SUPPORT_GMAIL_CALLBACK_PATH}; Max-Age=600; HttpOnly; Secure; SameSite=Lax`
+      );
+      return res.redirect(302, launch.authorizationUrl);
+    } catch {
+      return res.status(400).type('text/plain').send('This Gmail connection link has expired. Close this window and try Connect Gmail again.');
+    }
+  });
+
   // -------------------------------------------------------------------------
   // ADMIN-ONLY ROUTES (Strictly verified JWT + admin role)
   // -------------------------------------------------------------------------
@@ -660,22 +679,6 @@ setTimeout(function(){ window.close(); }, ${ok ? 900 : 4000});
       });
     } catch (err) {
       return sendErr(res, err);
-    }
-  });
-
-  // The launch URL is opened as a top-level popup so the nonce cookie is first-party.
-  // The short-lived signed ticket is created only after admin authentication.
-  router.get('/gmail/connect/launch', (req: Request, res: Response) => {
-    try {
-      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
-      const launch = consumeGmailOAuthLaunchTicket(ticket);
-      res.setHeader(
-        'Set-Cookie',
-        `${GMAIL_OAUTH_NONCE_COOKIE}=${encodeURIComponent(launch.nonce)}; Path=${SUPPORT_GMAIL_CALLBACK_PATH}; Max-Age=600; HttpOnly; Secure; SameSite=Lax`
-      );
-      return res.redirect(302, launch.authorizationUrl);
-    } catch {
-      return res.status(400).type('text/plain').send('This Gmail connection link has expired. Close this window and try Connect Gmail again.');
     }
   });
 
