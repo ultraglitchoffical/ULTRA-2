@@ -329,7 +329,7 @@ export const supportApi = {
   },
 
   startGmailOAuth() {
-    return requestJson<{ authorizationUrl: string; redirectUri: string }>('/api/support/gmail/connect/start', {
+    return requestJson<{ launchUrl: string; redirectUri: string }>('/api/support/gmail/connect/start', {
       method: 'POST'
     });
   },
