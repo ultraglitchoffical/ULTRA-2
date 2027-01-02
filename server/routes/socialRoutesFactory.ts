@@ -1070,6 +1070,14 @@ export function mountSocialRoutes(router: express.Router, options: MountSocialRo
   // VOICE & VIDEO CALLING (AUTHENTICATED WEBRTC SIGNALING)
   // -------------------------------------------------------------------------
 
+  router.get('/calls/ice-config', requireCommunityUser, async (req: SocialAuthenticatedRequest, res: Response) => {
+    try {
+      return sendOk(res, await socialService.getCallingIceConfig(toActor(req)!));
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
   router.get('/calls', requireCommunityUser, async (req: SocialAuthenticatedRequest, res: Response) => {
     try {
       return sendOk(res, await socialService.listCalls(toActor(req)!));
