@@ -66,7 +66,11 @@ export const SocialCallsView: React.FC<SocialCallsViewProps> = ({ currentUserId,
     setCameraOn(call.callType === 'video');
     if (localVideoRef.current) localVideoRef.current.srcObject = stream;
 
-    const iceServers = (callingInfra?.stunServers || ['stun:stun.l.google.com:19302']).map((urls) => ({ urls }));
+    // TURN credentials are returned only by the authenticated calling config endpoint.
+    const iceConfig = await socialApi.getCallingIceConfig();
+    const iceServers = iceConfig.iceServers?.length
+      ? iceConfig.iceServers
+      : (callingInfra?.stunServers || ['stun:stun.l.google.com:19302']).map((urls) => ({ urls }));
     const pc = new RTCPeerConnection({ iceServers });
     pcRef.current = pc;
 
