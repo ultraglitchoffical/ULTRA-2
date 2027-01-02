@@ -132,13 +132,35 @@ const VALID_MOD_ACTIONS: SocialModerationActionType[] = [
 ];
 const VALID_EVENT_TYPES: SocialEventType[] = ['discussion', 'watch_session', 'qa', 'community_meetup'];
 
-export function getCallingInfraStatus(signalingAvailable: boolean) {
-  const turnUrl = (process.env.SOCIAL_TURN_URL || '').trim();
+function getConfiguredTurnUrls(): string[] {
+  const rawUrls = (process.env.SOCIAL_TURN_URLS || process.env.SOCIAL_TURN_URL || '').trim();
+  if (!rawUrls) return [];
+  let urls: string[] = [];
+  try {
+    const parsed = JSON.parse(rawUrls);
+    if (Array.isArray(parsed)) urls = parsed.filter((value): value is string => typeof value === 'string');
+    else if (typeof parsed === 'string') urls = [parsed];
+  } catch {
+    urls = rawUrls.split(/[\\s,;]+/);
+  }
+  return [...new Set(urls.map((url) => url.trim()).filter((url) => /^turns?:/i.test(url)))];
+}
+
+function getConfiguredIceServers() {
+  const stunServers = ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'];
+  const turnUrls = getConfiguredTurnUrls();
   const turnUser = (process.env.SOCIAL_TURN_USERNAME || '').trim();
   const turnCred = (process.env.SOCIAL_TURN_CREDENTIAL || '').trim();
-  const turnConfigured = Boolean(turnUrl && turnUser && turnCred);
-  const stunServers = ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'];
+  const turnConfigured = Boolean(turnUrls.length && turnUser && turnCred);
+  const iceServers: RTCIceServer[] = [
+    ...stunServers.map((urls) => ({ urls })),
+    ...(turnConfigured ? [{ urls: turnUrls, username: turnUser, credential: turnCred }] : [])
+  ];
+  return { stunServers, turnConfigured, iceServers };
+}
 
+export function getCallingInfraStatus(signalingAvailable: boolean) {
+  const { stunServers, turnConfigured } = getConfiguredIceServers();
   if (!signalingAvailable) {
     return {
       signalingAvailable: false,
@@ -156,7 +178,7 @@ export function getCallingInfraStatus(signalingAvailable: boolean) {
       stunServers,
       availabilityLabel: 'beta_stun_only' as const,
       notice:
-        'Beta calling uses STUN-only peer connections. Configure SOCIAL_TURN_URL, SOCIAL_TURN_USERNAME, and SOCIAL_TURN_CREDENTIAL for reliable cross-network relay.'
+        'Beta calling uses STUN-only peer connections. Configure SOCIAL_TURN_URLS, SOCIAL_TURN_USERNAME, and SOCIAL_TURN_CREDENTIAL for reliable cross-network relay.'
     };
   }
   return {
@@ -295,6 +317,11 @@ export class SocialService {
 
   async getStatus(actor: SocialActor | null): Promise<SocialEffectiveStatus> {
     return this.getEffectiveStatusForActor(actor);
+  }
+
+  async getCallingIceConfig(actor: SocialActor): Promise<{ iceServers: RTCIceServer[] }> {
+    await this.requireFullAccess(actor);
+    return { iceServers: getConfiguredIceServers().iceServers };
   }
 
   private async requireFullAccess(
