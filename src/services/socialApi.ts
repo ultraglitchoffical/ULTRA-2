@@ -540,6 +540,7 @@ export const socialApi = {
     }),
 
   // Calls
+  getCallingIceConfig: () => request<{ iceServers: RTCIceServer[] }>('/calls/ice-config'),
   getCalls: () => request<SocialCallSession[]>('/calls'),
   startCall: (calleeId: string, callType: SocialCallType) =>
     request<SocialCallSession>('/calls', { method: 'POST', body: JSON.stringify({ calleeId, callType }) }),
